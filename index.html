@@ -1250,4 +1250,73 @@
         });
       }
       const quickLookupBtn = document.getElementById("quickLookupBtn");
-      if (quickLookupBtn
+      if (quickLookupBtn) {
+        quickLookupBtn.addEventListener("click", () => {
+          const q = state.archiveSearchCode.trim().toLowerCase();
+          const match = state.clients.find(c =>
+            (c.client_code || "").toLowerCase().includes(q) ||
+            (c.company_name || "").toLowerCase().includes(q)
+          );
+          if (match) state.selectedArchiveClientId = match.id;
+          state.activeTab = "archive";
+          render();
+        });
+      }
+
+      const archiveSearchInput = document.getElementById("archiveSearchInput");
+      if (archiveSearchInput) {
+        archiveSearchInput.addEventListener("input", (e) => {
+          const pos = e.target.selectionStart;
+          state.archiveSearchCode = e.target.value;
+          render();
+          const nextInput = document.getElementById("archiveSearchInput");
+          if (nextInput) {
+            nextInput.focus();
+            nextInput.setSelectionRange(pos, pos);
+          }
+        });
+        archiveSearchInput.addEventListener("keydown", (e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            const q = state.archiveSearchCode.trim().toLowerCase();
+            const match = state.clients.find(c =>
+              (c.client_code || "").toLowerCase().includes(q) ||
+              (c.company_name || "").toLowerCase().includes(q)
+            );
+            if (match) {
+              state.selectedArchiveClientId = match.id;
+              render();
+            }
+          }
+        });
+      }
+
+      document.querySelectorAll(".select-client-btn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          state.selectedArchiveClientId = btn.dataset.clientId;
+          render();
+        });
+      });
+
+      const addClientForm = document.getElementById("addClientForm");
+      if (addClientForm) {
+        addClientForm.addEventListener("submit", (e) => {
+          const fd = new FormData(addClientForm);
+          state.newClient = Object.fromEntries(fd.entries());
+          handleAddClient(e);
+        });
+      }
+
+      const addDocForm = document.getElementById("addDocForm");
+      if (addDocForm) {
+        addDocForm.addEventListener("submit", (e) => {
+          const fd = new FormData(addDocForm);
+          state.newDoc = Object.fromEntries(fd.entries());
+          handleAddDocument(e);
+        });
+      }
+
+      const addTaskForm = document.getElementById("addTaskForm");
+      if (addTaskForm) {
+        addTaskForm.addEventListener("submit", (e) => {
+          const fd = new Form
