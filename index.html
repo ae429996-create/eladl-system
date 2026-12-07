@@ -1191,14 +1191,33 @@
         });
       }
 
-      const archiveSearchInput = document.getElementById("archiveSearchInput");
+   const archiveSearchInput = document.getElementById("archiveSearchInput");
       if (archiveSearchInput) {
         archiveSearchInput.addEventListener("input", (e) => {
+          const pos = e.target.selectionStart;
           state.archiveSearchCode = e.target.value;
           render();
+          const nextInput = document.getElementById("archiveSearchInput");
+          if (nextInput) {
+            nextInput.focus();
+            nextInput.setSelectionRange(pos, pos);
+          }
+        });
+        archiveSearchInput.addEventListener("keydown", (e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            const q = state.archiveSearchCode.trim().toLowerCase();
+            const match = state.clients.find(c =>
+              (c.client_code || "").toLowerCase().includes(q) ||
+              (c.company_name || "").toLowerCase().includes(q)
+            );
+            if (match) {
+              state.selectedArchiveClientId = match.id;
+              render();
+            }
+          }
         });
       }
-
       document.querySelectorAll(".select-client-btn").forEach(btn => {
         btn.addEventListener("click", () => {
           state.selectedArchiveClientId = btn.dataset.clientId;
