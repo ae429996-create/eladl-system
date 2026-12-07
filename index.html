@@ -338,6 +338,58 @@
       await loadAllData();
     }
 
+    async function handleReassignTask(taskId, newUserId) {
+      if (!isFullAccess() || !newUserId) return;
+      const { error } = await db.from("tasks").update({
+        assigned_to: newUserId,
+        updated_at: new Date().toISOString()
+      }).eq("id", taskId);
+      if (error) return showNotice(error.message, "error");
+      showNotice(`Task reassigned to ${getUserName(newUserId)}.`);
+      await loadAllData();
+    }
+
+    async function handleEditTask(taskId) {
+      if (!isFullAccess()) return;
+      const task = state.tasks.find(t => t.id === taskId);
+      if (!task) return;
+
+      const nextTitle = prompt("Edit Task Title:", task.title || "");
+      if (nextTitle === null) return;
+      const cleanTitle = nextTitle.trim();
+      if (!cleanTitle) return showNotice("Task title cannot be empty.", "error");
+
+      const nextDetails = prompt("Edit Steps / Instructions:", task.details || "");
+      if (nextDetails === null) return;
+
+      const nextDueDate = prompt("Edit Due Date (YYYY-MM-DD or leave blank):", task.due_date || "");
+      if (nextDueDate === null) return;
+      const cleanDueDate = nextDueDate.trim() || null;
+
+      const { error } = await db.from("tasks").update({
+        title: cleanTitle,
+        details: nextDetails.trim(),
+        due_date: cleanDueDate,
+        updated_at: new Date().toISOString()
+      }).eq("id", taskId);
+
+      if (error) return showNotice(error.message, "error");
+      showNotice("Task updated successfully.");
+      await loadAllData();
+    }
+
+    async function handleDeleteTask(taskId) {
+      if (!isFullAccess()) return;
+      const task = state.tasks.find(t => t.id === taskId);
+      const ok = confirm(`Cancel and delete task "${task?.title || ""}"?`);
+      if (!ok) return;
+
+      const { error } = await db.from("tasks").delete().eq("id", taskId);
+      if (error) return showNotice(error.message, "error");
+      showNotice("Task deleted.");
+      await loadAllData();
+    }
+
     async function handleAddExpense(e) {
       e.preventDefault();
       const ex = state.newExpense;
@@ -780,26 +832,46 @@
             </h2>
             <div class="space-y-3">
               ${list.map(t => `
-                <div class="p-4 rounded-xl border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                  <div class="space-y-1">
-                    <div class="flex items-center gap-2 flex-wrap">
-                      <span class="text-xs font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-700">${getClientLabel(t.client_id)}</span>
-                      <span class="text-xs font-semibold px-2.5 py-0.5 rounded-full border ${stageBadgeClass(t.stage)}">${t.stage}</span>
+                <div class="p-4 rounded-xl border border-slate-200 space-y-3">
+                  <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div class="space-y-1">
+                      <div class="flex items-center gap-2 flex-wrap">
+                        <span class="text-xs font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-700">${getClientLabel(t.client_id)}</span>
+                        <span class="text-xs font-semibold px-2.5 py-0.5 rounded-full border ${stageBadgeClass(t.stage)}">${t.stage}</span>
+                      </div>
+                      <h3 class="text-sm font-bold text-slate-900">${t.title}</h3>
+                      ${t.details ? `<p class="text-xs text-slate-600">${t.details}</p>` : ""}
+                      <p class="text-xs text-slate-400">
+                        Assignee: <strong class="text-slate-600">${getUserName(t.assigned_to)}</strong>
+                        ${t.due_date ? ` • Due: ${t.due_date}` : ""}
+                      </p>
                     </div>
-                    <h3 class="text-sm font-bold text-slate-900">${t.title}</h3>
-                    ${t.details ? `<p class="text-xs text-slate-600">${t.details}</p>` : ""}
-                    <p class="text-xs text-slate-400">
-                      Assignee: <strong class="text-slate-600">${getUserName(t.assigned_to)}</strong>
-                      ${t.due_date ? ` • Due: ${t.due_date}` : ""}
-                    </p>
+
+                    <div class="shrink-0">
+                      <label class="block text-[11px] font-semibold text-slate-500 mb-1">Update Stage</label>
+                      <select data-task-id="${t.id}" class="task-stage-select rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold bg-white cursor-pointer">
+                        ${TASK_STAGES.map(st => `<option value="${st}" ${t.stage === st ? "selected" : ""}>${st}</option>`).join("")}
+                      </select>
+                    </div>
                   </div>
 
-                  <div class="shrink-0">
-                    <label class="block text-[11px] font-semibold text-slate-500 mb-1">Update Stage</label>
-                    <select data-task-id="${t.id}" class="task-stage-select rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold bg-white cursor-pointer">
-                      ${TASK_STAGES.map(st => `<option value="${st}" ${t.stage === st ? "selected" : ""}>${st}</option>`).join("")}
-                    </select>
-                  </div>
+                  ${full ? `
+                    <div class="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-100">
+                      <select data-task-id="${t.id}" class="reassign-task-select text-xs border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white cursor-pointer">
+                        ${state.users.map(u => `
+                          <option value="${u.id}" ${u.id === t.assigned_to ? "selected" : ""}>
+                            Reassign: ${u.full_name}
+                          </option>
+                        `).join("")}
+                      </select>
+                      <button type="button" data-task-id="${t.id}" class="edit-task-btn text-xs font-semibold px-3 py-1.5 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 transition">
+                        Edit
+                      </button>
+                      <button type="button" data-task-id="${t.id}" class="delete-task-btn text-xs font-semibold px-3 py-1.5 rounded-lg border border-red-200 text-red-700 hover:bg-red-50 transition">
+                        Cancel / Delete
+                      </button>
+                    </div>
+                  ` : ""}
                 </div>
               `).join("")}
               ${list.length === 0 ? `<p class="py-8 text-center text-sm text-slate-400">No tasks available.</p>` : ""}
@@ -1178,143 +1250,4 @@
         });
       }
       const quickLookupBtn = document.getElementById("quickLookupBtn");
-      if (quickLookupBtn) {
-        quickLookupBtn.addEventListener("click", () => {
-          const q = state.archiveSearchCode.trim().toLowerCase();
-          const match = state.clients.find(c =>
-            (c.client_code || "").toLowerCase().includes(q) ||
-            (c.company_name || "").toLowerCase().includes(q)
-          );
-          if (match) state.selectedArchiveClientId = match.id;
-          state.activeTab = "archive";
-          render();
-        });
-      }
-
-   const archiveSearchInput = document.getElementById("archiveSearchInput");
-      if (archiveSearchInput) {
-        archiveSearchInput.addEventListener("input", (e) => {
-          const pos = e.target.selectionStart;
-          state.archiveSearchCode = e.target.value;
-          render();
-          const nextInput = document.getElementById("archiveSearchInput");
-          if (nextInput) {
-            nextInput.focus();
-            nextInput.setSelectionRange(pos, pos);
-          }
-        });
-        archiveSearchInput.addEventListener("keydown", (e) => {
-          if (e.key === "Enter") {
-            e.preventDefault();
-            const q = state.archiveSearchCode.trim().toLowerCase();
-            const match = state.clients.find(c =>
-              (c.client_code || "").toLowerCase().includes(q) ||
-              (c.company_name || "").toLowerCase().includes(q)
-            );
-            if (match) {
-              state.selectedArchiveClientId = match.id;
-              render();
-            }
-          }
-        });
-      }
-      document.querySelectorAll(".select-client-btn").forEach(btn => {
-        btn.addEventListener("click", () => {
-          state.selectedArchiveClientId = btn.dataset.clientId;
-          render();
-        });
-      });
-
-      const addClientForm = document.getElementById("addClientForm");
-      if (addClientForm) {
-        addClientForm.addEventListener("submit", (e) => {
-          const fd = new FormData(addClientForm);
-          state.newClient = Object.fromEntries(fd.entries());
-          handleAddClient(e);
-        });
-      }
-
-      const addDocForm = document.getElementById("addDocForm");
-      if (addDocForm) {
-        addDocForm.addEventListener("submit", (e) => {
-          const fd = new FormData(addDocForm);
-          state.newDoc = Object.fromEntries(fd.entries());
-          handleAddDocument(e);
-        });
-      }
-
-      const addTaskForm = document.getElementById("addTaskForm");
-      if (addTaskForm) {
-        addTaskForm.addEventListener("submit", (e) => {
-          const fd = new FormData(addTaskForm);
-          state.newTask = Object.fromEntries(fd.entries());
-          handleAddTask(e);
-        });
-      }
-
-      document.querySelectorAll(".task-stage-select").forEach(sel => {
-        sel.addEventListener("change", (e) => {
-          handleTaskStageChange(e.target.dataset.taskId, e.target.value);
-        });
-      });
-
-      const addExpenseForm = document.getElementById("addExpenseForm");
-      if (addExpenseForm) {
-        addExpenseForm.addEventListener("submit", (e) => {
-          const fd = new FormData(addExpenseForm);
-          state.newExpense = Object.fromEntries(fd.entries());
-          handleAddExpense(e);
-        });
-      }
-
-      const statementClientSelect = document.getElementById("statementClientSelect");
-      if (statementClientSelect) {
-        statementClientSelect.addEventListener("change", (e) => {
-          state.selectedStatementClientId = e.target.value;
-          render();
-        });
-      }
-
-      const saveFeesBtn = document.getElementById("saveFeesBtn");
-      if (saveFeesBtn) {
-        saveFeesBtn.addEventListener("click", () => {
-          const val = document.getElementById("updateFeesInput")?.value;
-          handleUpdateClientFees(saveFeesBtn.dataset.clientId, val);
-        });
-      }
-
-      const addStatementItemForm = document.getElementById("addStatementItemForm");
-      if (addStatementItemForm) {
-        addStatementItemForm.addEventListener("submit", (e) => {
-          const fd = new FormData(addStatementItemForm);
-          state.newStatementItem = Object.fromEntries(fd.entries());
-          handleAddStatementItem(e);
-        });
-      }
-
-      const addUserForm = document.getElementById("addUserForm");
-      if (addUserForm) {
-        addUserForm.addEventListener("submit", (e) => {
-          const fd = new FormData(addUserForm);
-          state.newUser = {
-            full_name: fd.get("full_name"),
-            email: fd.get("email"),
-            role: fd.get("role"),
-            can_view_full_statement: fd.get("can_view_full_statement") === "on"
-          };
-          handleAddUser(e);
-        });
-      }
-
-      document.querySelectorAll(".toggle-stmt-btn").forEach(btn => {
-        btn.addEventListener("click", () => {
-          const u = state.users.find(x => x.id === btn.dataset.userId);
-          if (u) handleToggleUserStatementPerm(u);
-        });
-      });
-    }
-
-    loadAllData();
-  </script>
-</body>
-</html>
+      if (quickLookupBtn
