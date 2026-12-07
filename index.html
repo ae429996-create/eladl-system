@@ -1,0 +1,1301 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>El Adl Accounting Office System</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    body {
+      font-family: 'Inter', sans-serif;
+      background-color: #f8fafc;
+      color: #0f172a;
+    }
+    @media print {
+      .no-print { display: none !important; }
+      body { background-color: #ffffff !important; }
+      .print-card { box-shadow: none !important; border: 1px solid #e2e8f0 !important; }
+    }
+  </style>
+</head>
+<body class="min-h-screen">
+  <div id="app"></div>
+
+  <script>
+    const SUPABASE_URL = "https://dpuqpthmqgzywicjcjnt.supabase.co";
+    const SUPABASE_ANON_KEY = "Sb_publishable_LAVKWNUk0NwraByyikvSJg_e-7dKpss";
+    const db = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+    const TASK_STAGES = [
+      "Not Started",
+      "In Progress",
+      "On Hold",
+      "Under Review",
+      "Completed"
+    ];
+
+    const EXPENSE_TYPES = [
+      "Transportation",
+      "Printing",
+      "Photocopying",
+      "Petty Cash",
+      "Other"
+    ];
+
+    const state = {
+      activeTab: "dashboard",
+      loading: false,
+      notice: null,
+      users: [],
+      currentUser: null,
+      clients: [],
+      documents: [],
+      tasks: [],
+      expenses: [],
+      statementItems: [],
+      archiveSearchCode: "",
+      selectedArchiveClientId: "",
+      selectedStatementClientId: "",
+      newUser: { full_name: "", email: "", role: "Staff", can_view_full_statement: false },
+      newClient: {
+        client_code: "",
+        company_name: "",
+        legal_entity: "",
+        tax_number: "",
+        tax_office: "",
+        phone: "",
+        office_fees: 0,
+        notes: ""
+      },
+      newDoc: { client_id: "", doc_title: "", doc_category: "Tax & Legal", file_url: "" },
+      newTask: { client_id: "", assigned_to: "", title: "", details: "", stage: "Not Started", due_date: "" },
+      newExpense: { client_id: "", expense_type: "Transportation", amount: "", description: "", expense_date: new Date().toISOString().slice(0, 10) },
+      newStatementItem: { client_id: "", requirement_title: "", amount: "", completed_by: "", status: "Completed", item_date: new Date().toISOString().slice(0, 10) }
+    };
+
+    function showNotice(message, type = "success") {
+      state.notice = { message, type };
+      render();
+      setTimeout(() => {
+        state.notice = null;
+        render();
+      }, 4000);
+    }
+
+    function isFullAccess() {
+      if (!state.currentUser) return false;
+      return state.currentUser.role === "Full Access" || state.currentUser.full_name.toLowerCase().includes("adel");
+    }
+
+    function canViewStatement() {
+      if (!state.currentUser) return false;
+      return isFullAccess() || Boolean(state.currentUser.can_view_full_statement);
+    }
+
+    async function seedDefaultAdelIfEmpty() {
+      const { data, error } = await db.from("profiles").select("*");
+      if (error) {
+        console.error(error);
+        return;
+      }
+      if (!data || data.length === 0) {
+        const defaultUsers = [
+          {
+            full_name: "Adel Diab",
+            email: "adel.diab@eladl-office.com",
+            role: "Full Access",
+            can_view_full_statement: true,
+            is_active: true
+          },
+          {
+            full_name: "Senior Reviewer",
+            email: "reviewer@eladl-office.com",
+            role: "Reviewer",
+            can_view_full_statement: false,
+            is_active: true
+          },
+          {
+            full_name: "Accountant Staff 1",
+            email: "staff1@eladl-office.com",
+            role: "Staff",
+            can_view_full_statement: false,
+            is_active: true
+          }
+        ];
+        const { data: inserted } = await db.from("profiles").insert(defaultUsers).select();
+        state.users = inserted || [];
+      } else {
+        state.users = data;
+      }
+
+      if (!state.currentUser && state.users.length > 0) {
+        const adel = state.users.find(u => u.full_name.toLowerCase().includes("adel")) || state.users[0];
+        state.currentUser = adel;
+      }
+    }
+
+    async function loadAllData() {
+      state.loading = true;
+      render();
+      try {
+        await seedDefaultAdelIfEmpty();
+        const [clientsRes, docsRes, tasksRes, expRes, stmtRes] = await Promise.all([
+          db.from("clients").select("*").order("created_at", { ascending: false }),
+          db.from("client_documents").select("*").order("uploaded_at", { ascending: false }),
+          db.from("tasks").select("*").order("created_at", { ascending: false }),
+          db.from("client_expenses").select("*").order("expense_date", { ascending: false }),
+          db.from("client_statement_items").select("*").order("item_date", { ascending: false })
+        ]);
+
+        state.clients = clientsRes.data || [];
+        state.documents = docsRes.data || [];
+        state.tasks = tasksRes.data || [];
+        state.expenses = expRes.data || [];
+        state.statementItems = stmtRes.data || [];
+
+        if (!state.selectedArchiveClientId && state.clients.length > 0) {
+          state.selectedArchiveClientId = state.clients[0].id;
+        }
+        if (!state.selectedStatementClientId && state.clients.length > 0) {
+          state.selectedStatementClientId = state.clients[0].id;
+        }
+        if (!state.newDoc.client_id && state.clients.length > 0) {
+          state.newDoc.client_id = state.clients[0].id;
+        }
+        if (!state.newTask.client_id && state.clients.length > 0) {
+          state.newTask.client_id = state.clients[0].id;
+        }
+        if (!state.newTask.assigned_to && state.users.length > 0) {
+          state.newTask.assigned_to = state.users[0].id;
+        }
+        if (!state.newExpense.client_id && state.clients.length > 0) {
+          state.newExpense.client_id = state.clients[0].id;
+        }
+        if (!state.newStatementItem.client_id && state.clients.length > 0) {
+          state.newStatementItem.client_id = state.clients[0].id;
+        }
+        if (!state.newStatementItem.completed_by && state.currentUser) {
+          state.newStatementItem.completed_by = state.currentUser.id;
+        }
+      } catch (err) {
+        showNotice("Connection error: " + err.message, "error");
+      } finally {
+        state.loading = false;
+        render();
+      }
+    }
+
+    function getUserName(id) {
+      const u = state.users.find(x => x.id === id);
+      return u ? u.full_name : "Unassigned";
+    }
+
+    function getClientById(id) {
+      return state.clients.find(c => c.id === id) || null;
+    }
+
+    function getClientLabel(id) {
+      const c = getClientById(id);
+      return c ? `${c.client_code} - ${c.company_name}` : "Unknown Client";
+    }
+
+    function stageBadgeClass(stage) {
+      switch (stage) {
+        case "Completed": return "bg-emerald-50 text-emerald-700 border-emerald-200";
+        case "In Progress": return "bg-blue-50 text-blue-700 border-blue-200";
+        case "Under Review": return "bg-purple-50 text-purple-700 border-purple-200";
+        case "On Hold": return "bg-amber-50 text-amber-700 border-amber-200";
+        default: return "bg-slate-100 text-slate-700 border-slate-200";
+      }
+    }
+
+    async function handleAddUser(e) {
+      e.preventDefault();
+      if (!isFullAccess()) return showNotice("Only Adel Diab (Full Access) can manage users.", "error");
+      const { full_name, email, role, can_view_full_statement } = state.newUser;
+      if (!full_name.trim() || !email.trim()) return showNotice("Please enter name and email.", "error");
+
+      const { error } = await db.from("profiles").insert([{
+        full_name: full_name.trim(),
+        email: email.trim(),
+        role,
+        can_view_full_statement: role === "Full Access" ? true : Boolean(can_view_full_statement),
+        is_active: true
+      }]);
+      if (error) return showNotice(error.message, "error");
+      state.newUser = { full_name: "", email: "", role: "Staff", can_view_full_statement: false };
+      showNotice("User added successfully.");
+      await loadAllData();
+    }
+
+    async function handleToggleUserStatementPerm(user) {
+      if (!isFullAccess()) return;
+      const nextVal = !user.can_view_full_statement;
+      const { error } = await db.from("profiles").update({ can_view_full_statement: nextVal }).eq("id", user.id);
+      if (error) return showNotice(error.message, "error");
+      showNotice("User permission updated.");
+      await loadAllData();
+    }
+
+    async function handleAddClient(e) {
+      e.preventDefault();
+      if (!isFullAccess()) return showNotice("Only Full Access can add new clients.", "error");
+      const c = state.newClient;
+      if (!c.client_code.trim() || !c.company_name.trim()) {
+        return showNotice("Client code and company name are required.", "error");
+      }
+      const { data, error } = await db.from("clients").insert([{
+        client_code: c.client_code.trim().toUpperCase(),
+        company_name: c.company_name.trim(),
+        legal_entity: c.legal_entity.trim(),
+        tax_number: c.tax_number.trim(),
+        tax_office: c.tax_office.trim(),
+        phone: c.phone.trim(),
+        office_fees: Number(c.office_fees) || 0,
+        notes: c.notes.trim()
+      }]).select();
+      if (error) return showNotice(error.message, "error");
+      state.newClient = {
+        client_code: "",
+        company_name: "",
+        legal_entity: "",
+        tax_number: "",
+        tax_office: "",
+        phone: "",
+        office_fees: 0,
+        notes: ""
+      };
+      if (data && data[0]) {
+        state.selectedArchiveClientId = data[0].id;
+        state.selectedStatementClientId = data[0].id;
+      }
+      showNotice("Client registered in archive.");
+      await loadAllData();
+    }
+
+    async function handleUpdateClientFees(clientId, newFees) {
+      if (!isFullAccess()) return showNotice("Only Adel Diab can update office fees.", "error");
+      const { error } = await db.from("clients").update({ office_fees: Number(newFees) || 0 }).eq("id", clientId);
+      if (error) return showNotice(error.message, "error");
+      showNotice("Office fees updated.");
+      await loadAllData();
+    }
+
+    async function handleAddDocument(e) {
+      e.preventDefault();
+      const d = state.newDoc;
+      if (!d.client_id || !d.doc_title.trim() || !d.file_url.trim()) {
+        return showNotice("Please select a client, document title, and file URL.", "error");
+      }
+      const { error } = await db.from("client_documents").insert([{
+        client_id: d.client_id,
+        doc_title: d.doc_title.trim(),
+        doc_category: d.doc_category.trim() || "General",
+        file_url: d.file_url.trim(),
+        uploaded_by: state.currentUser ? state.currentUser.id : null
+      }]);
+      if (error) return showNotice(error.message, "error");
+      state.newDoc = { client_id: d.client_id, doc_title: "", doc_category: "Tax & Legal", file_url: "" };
+      showNotice("Document archived successfully.");
+      await loadAllData();
+    }
+
+    async function handleAddTask(e) {
+      e.preventDefault();
+      if (!isFullAccess() && state.currentUser?.role !== "Reviewer") {
+        return showNotice("Only Adel Diab (Full Access) can assign tasks.", "error");
+      }
+      const t = state.newTask;
+      if (!t.client_id || !t.assigned_to || !t.title.trim()) {
+        return showNotice("Client, assignee, and task title are required.", "error");
+      }
+      const { error } = await db.from("tasks").insert([{
+        client_id: t.client_id,
+        assigned_to: t.assigned_to,
+        created_by: state.currentUser ? state.currentUser.id : null,
+        title: t.title.trim(),
+        details: t.details.trim(),
+        stage: t.stage,
+        due_date: t.due_date || null
+      }]);
+      if (error) return showNotice(error.message, "error");
+      state.newTask = { client_id: t.client_id, assigned_to: t.assigned_to, title: "", details: "", stage: "Not Started", due_date: "" };
+      showNotice("Task assigned successfully.");
+      await loadAllData();
+    }
+
+    async function handleTaskStageChange(taskId, nextStage) {
+      const { error } = await db.from("tasks").update({
+        stage: nextStage,
+        updated_at: new Date().toISOString()
+      }).eq("id", taskId);
+      if (error) return showNotice(error.message, "error");
+      showNotice(`Task stage updated to "${nextStage}".`);
+      await loadAllData();
+    }
+
+    async function handleAddExpense(e) {
+      e.preventDefault();
+      const ex = state.newExpense;
+      if (!ex.client_id || !ex.amount || Number(ex.amount) <= 0) {
+        return showNotice("Please choose a client and enter a valid amount.", "error");
+      }
+      const { error } = await db.from("client_expenses").insert([{
+        client_id: ex.client_id,
+        employee_id: state.currentUser ? state.currentUser.id : null,
+        expense_type: ex.expense_type,
+        amount: Number(ex.amount),
+        description: ex.description.trim(),
+        expense_date: ex.expense_date || new Date().toISOString().slice(0, 10)
+      }]);
+      if (error) return showNotice(error.message, "error");
+      state.newExpense = {
+        client_id: ex.client_id,
+        expense_type: ex.expense_type,
+        amount: "",
+        description: "",
+        expense_date: new Date().toISOString().slice(0, 10)
+      };
+      showNotice("Expense recorded for the client.");
+      await loadAllData();
+    }
+
+    async function handleAddStatementItem(e) {
+      e.preventDefault();
+      if (!isFullAccess()) return showNotice("Only Adel Diab can add statement items.", "error");
+      const s = state.newStatementItem;
+      if (!s.client_id || !s.requirement_title.trim()) {
+        return showNotice("Client and requirement title are required.", "error");
+      }
+      const { error } = await db.from("client_statement_items").insert([{
+        client_id: s.client_id,
+        requirement_title: s.requirement_title.trim(),
+        amount: Number(s.amount) || 0,
+        completed_by: s.completed_by || (state.currentUser ? state.currentUser.id : null),
+        status: s.status || "Completed",
+        item_date: s.item_date || new Date().toISOString().slice(0, 10)
+      }]);
+      if (error) return showNotice(error.message, "error");
+      state.newStatementItem = {
+        client_id: s.client_id,
+        requirement_title: "",
+        amount: "",
+        completed_by: s.completed_by,
+        status: "Completed",
+        item_date: new Date().toISOString().slice(0, 10)
+      };
+      showNotice("Statement requirement added.");
+      await loadAllData();
+    }
+
+    function renderTopNav() {
+      const full = isFullAccess();
+      const canStmt = canViewStatement();
+
+      const tabs = [
+        { id: "dashboard", label: "Dashboard" },
+        { id: "archive", label: "Client Archive" },
+        { id: "tasks", label: "Tasks & Stages" },
+        { id: "expenses", label: "Expenses" }
+      ];
+      if (canStmt) {
+        tabs.push({ id: "statement", label: "Client Statement" });
+      }
+      if (full) {
+        tabs.push({ id: "users", label: "Users & Access" });
+      }
+
+      return `
+        <header class="bg-white border-b border-slate-200 sticky top-0 z-30 no-print">
+          <div class="max-w-7xl mx-auto px-4 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-4">
+            <div class="flex items-center gap-3">
+              <div class="w-10 h-10 rounded-xl bg-slate-900 text-white flex items-center justify-center font-bold text-sm tracking-wide">
+                AD
+              </div>
+              <div>
+                <h1 class="text-base sm:text-lg font-bold text-slate-900 leading-tight">
+                  El Adl Accounting Office System
+                </h1>
+                <p class="text-xs text-slate-500">
+                  Cloud Operations, Client Archive, Tasks & Financials
+                </p>
+              </div>
+            </div>
+
+            <div class="flex items-center gap-3 flex-wrap">
+              <div class="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-lg px-3 py-1.5">
+                <span class="text-xs font-medium text-slate-500">Active User:</span>
+                <select id="activeUserSelect" class="text-xs sm:text-sm font-semibold text-slate-800 bg-transparent focus:outline-none cursor-pointer">
+                  ${state.users.map(u => `
+                    <option value="${u.id}" ${state.currentUser && state.currentUser.id === u.id ? "selected" : ""}>
+                      ${u.full_name} (${u.role})
+                    </option>
+                  `).join("")}
+                </select>
+              </div>
+
+              <span class="text-xs font-semibold px-2.5 py-1 rounded-full border ${full ? "bg-indigo-50 text-indigo-700 border-indigo-200" : "bg-slate-100 text-slate-700 border-slate-200"}">
+                ${state.currentUser ? state.currentUser.role : "Guest"}
+              </span>
+            </div>
+          </div>
+
+          <nav class="max-w-7xl mx-auto px-4 sm:px-6 flex items-center gap-1 overflow-x-auto border-t border-slate-100">
+            ${tabs.map(t => `
+              <button data-tab="${t.id}" class="nav-tab-btn px-4 py-2.5 text-sm font-medium border-b-2 transition whitespace-nowrap ${
+                state.activeTab === t.id
+                  ? "border-slate-900 text-slate-900 font-semibold"
+                  : "border-transparent text-slate-500 hover:text-slate-800"
+              }">
+                ${t.label}
+              </button>
+            `).join("")}
+          </nav>
+        </header>
+      `;
+    }
+
+    function renderDashboard() {
+      const full = isFullAccess();
+      const visibleTasks = full
+        ? state.tasks
+        : state.tasks.filter(t => t.assigned_to === state.currentUser?.id);
+
+      const totalFees = state.clients.reduce((sum, c) => sum + (Number(c.office_fees) || 0), 0);
+      const totalExpenses = state.expenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+
+      return `
+        <div class="space-y-6">
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+              <p class="text-xs font-medium text-slate-500 uppercase">Total Clients</p>
+              <p class="text-2xl font-bold text-slate-900 mt-1">${state.clients.length}</p>
+            </div>
+            <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+              <p class="text-xs font-medium text-slate-500 uppercase">${full ? "All Tasks" : "My Assigned Tasks"}</p>
+              <p class="text-2xl font-bold text-slate-900 mt-1">${visibleTasks.length}</p>
+            </div>
+            <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+              <p class="text-xs font-medium text-slate-500 uppercase">${full ? "Total Office Fees" : "My Recorded Expenses"}</p>
+              <p class="text-2xl font-bold text-slate-900 mt-1">
+                ${full
+                  ? totalFees.toLocaleString() + " EGP"
+                  : state.expenses
+                      .filter(e => e.employee_id === state.currentUser?.id)
+                      .reduce((s, x) => s + (Number(x.amount) || 0), 0)
+                      .toLocaleString() + " EGP"}
+              </p>
+            </div>
+            <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+              <p class="text-xs font-medium text-slate-500 uppercase">${full ? "Total Client Expenses" : "Completed Tasks"}</p>
+              <p class="text-2xl font-bold text-slate-900 mt-1">
+                ${full
+                  ? totalExpenses.toLocaleString() + " EGP"
+                  : visibleTasks.filter(t => t.stage === "Completed").length}
+              </p>
+            </div>
+          </div>
+
+          <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+            <h2 class="text-sm font-bold text-slate-800 mb-3">Quick Lookup by Client Code</h2>
+            <div class="flex flex-col sm:flex-row gap-3">
+              <input
+                id="quickCodeInput"
+                type="text"
+                value="${state.archiveSearchCode}"
+                placeholder="Enter client code (e.g., C-101)..."
+                class="flex-1 rounded-lg border border-slate-300 px-3.5 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-slate-900"
+              />
+              <button id="quickLookupBtn" class="px-5 py-2 rounded-lg bg-slate-900 text-white text-sm font-medium hover:bg-slate-800 transition">
+                Open in Archive
+              </button>
+            </div>
+          </div>
+
+          <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+            <div class="flex items-center justify-between mb-4">
+              <h2 class="text-base font-bold text-slate-900">
+                ${full ? "Recent Tasks & Progress" : "My Tasks & Stages"}
+              </h2>
+              <button data-tab="tasks" class="nav-tab-btn text-xs font-semibold text-indigo-600 hover:underline">
+                View all tasks
+              </button>
+            </div>
+            <div class="overflow-x-auto">
+              <table class="w-full text-left border-collapse">
+                <thead>
+                  <tr class="border-b border-slate-200 text-xs font-semibold text-slate-500 uppercase">
+                    <th class="py-2.5 pr-4">Client</th>
+                    <th class="py-2.5 pr-4">Task</th>
+                    <th class="py-2.5 pr-4">Assigned To</th>
+                    <th class="py-2.5 pr-4">Stage</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100 text-sm">
+                  ${visibleTasks.slice(0, 6).map(t => `
+                    <tr>
+                      <td class="py-3 pr-4 font-medium text-slate-800">${getClientLabel(t.client_id)}</td>
+                      <td class="py-3 pr-4 text-slate-700">${t.title}</td>
+                      <td class="py-3 pr-4 text-slate-600">${getUserName(t.assigned_to)}</td>
+                      <td class="py-3 pr-4">
+                        <span class="text-xs font-semibold px-2.5 py-1 rounded-full border ${stageBadgeClass(t.stage)}">
+                          ${t.stage}
+                        </span>
+                      </td>
+                    </tr>
+                  `).join("")}
+                  ${visibleTasks.length === 0 ? `
+                    <tr><td colspan="4" class="py-6 text-center text-slate-400">No tasks found.</td></tr>
+                  ` : ""}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderArchive() {
+      const full = isFullAccess();
+      const q = state.archiveSearchCode.trim().toLowerCase();
+      const filteredClients = q
+        ? state.clients.filter(c =>
+            (c.client_code || "").toLowerCase().includes(q) ||
+            (c.company_name || "").toLowerCase().includes(q)
+          )
+        : state.clients;
+
+      const activeClient = getClientById(state.selectedArchiveClientId) || filteredClients[0] || null;
+      const clientDocs = activeClient
+        ? state.documents.filter(d => d.client_id === activeClient.id)
+        : [];
+
+      return `
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <div class="lg:col-span-5 space-y-6">
+            ${full ? `
+              <form id="addClientForm" class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3.5">
+                <h2 class="text-base font-bold text-slate-900">Register New Client</h2>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label class="block text-xs font-semibold text-slate-600 mb-1">Client Code *</label>
+                    <input name="client_code" value="${state.newClient.client_code}" placeholder="C-101" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" required />
+                  </div>
+                  <div>
+                    <label class="block text-xs font-semibold text-slate-600 mb-1">Company / Client Name *</label>
+                    <input name="company_name" value="${state.newClient.company_name}" placeholder="Company Name" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" required />
+                  </div>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label class="block text-xs font-semibold text-slate-600 mb-1">Legal Entity</label>
+                    <input name="legal_entity" value="${state.newClient.legal_entity}" placeholder="LLC / Sole Proprietorship" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                  </div>
+                  <div>
+                    <label class="block text-xs font-semibold text-slate-600 mb-1">Tax / Registration No.</label>
+                    <input name="tax_number" value="${state.newClient.tax_number}" placeholder="123-456-789" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                  </div>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label class="block text-xs font-semibold text-slate-600 mb-1">Tax Office</label>
+                    <input name="tax_office" value="${state.newClient.tax_office}" placeholder="Nasr City / Maadi" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                  </div>
+                  <div>
+                    <label class="block text-xs font-semibold text-slate-600 mb-1">Office Fees (EGP)</label>
+                    <input name="office_fees" type="number" step="0.01" value="${state.newClient.office_fees}" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                  </div>
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-600 mb-1">Phone / Notes</label>
+                  <input name="phone" value="${state.newClient.phone}" placeholder="Contact number" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm mb-2" />
+                  <textarea name="notes" rows="2" placeholder="Archive notes..." class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">${state.newClient.notes}</textarea>
+                </div>
+                <button type="submit" class="w-full py-2.5 rounded-lg bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 transition">
+                  Save Client
+                </button>
+              </form>
+            ` : ""}
+
+            <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3">
+              <h2 class="text-base font-bold text-slate-900">Search Client by Code</h2>
+              <input
+                id="archiveSearchInput"
+                type="text"
+                value="${state.archiveSearchCode}"
+                placeholder="Type client code or company name..."
+                class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+              <div class="max-h-80 overflow-y-auto divide-y divide-slate-100">
+                ${filteredClients.map(c => `
+                  <button
+                    data-client-id="${c.id}"
+                    class="select-client-btn w-full text-left py-3 px-2.5 rounded-lg transition flex items-center justify-between ${
+                      activeClient && activeClient.id === c.id ? "bg-slate-100 font-semibold" : "hover:bg-slate-50"
+                    }"
+                  >
+                    <div>
+                      <span class="text-xs font-bold px-2 py-0.5 rounded bg-slate-900 text-white mr-2">${c.client_code}</span>
+                      <span class="text-sm text-slate-800">${c.company_name}</span>
+                    </div>
+                    <span class="text-xs text-slate-400">Open</span>
+                  </button>
+                `).join("")}
+                ${filteredClients.length === 0 ? `<p class="py-4 text-center text-sm text-slate-400">No matching clients.</p>` : ""}
+              </div>
+            </div>
+          </div>
+
+          <div class="lg:col-span-7 space-y-6">
+            ${activeClient ? `
+              <div class="bg-white rounded-xl border border-slate-200 p-6 shadow-sm">
+                <div class="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-slate-100">
+                  <div>
+                    <span class="text-xs font-bold px-2.5 py-1 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
+                      Code: ${activeClient.client_code}
+                    </span>
+                    <h2 class="text-xl font-bold text-slate-900 mt-2">${activeClient.company_name}</h2>
+                    <p class="text-sm text-slate-500">${activeClient.legal_entity || "—"}</p>
+                  </div>
+                  ${full ? `
+                    <div class="text-right">
+                      <p class="text-xs text-slate-500">Office Fees</p>
+                      <p class="text-lg font-bold text-slate-900">${Number(activeClient.office_fees || 0).toLocaleString()} EGP</p>
+                    </div>
+                  ` : ""}
+                </div>
+
+                <dl class="grid grid-cols-1 sm:grid-cols-2 gap-4 py-4 text-sm">
+                  <div>
+                    <dt class="text-xs font-semibold text-slate-400 uppercase">Tax / Registration No.</dt>
+                    <dd class="text-slate-800 font-medium mt-0.5">${activeClient.tax_number || "—"}</dd>
+                  </div>
+                  <div>
+                    <dt class="text-xs font-semibold text-slate-400 uppercase">Tax Office</dt>
+                    <dd class="text-slate-800 font-medium mt-0.5">${activeClient.tax_office || "—"}</dd>
+                  </div>
+                  <div>
+                    <dt class="text-xs font-semibold text-slate-400 uppercase">Phone</dt>
+                    <dd class="text-slate-800 font-medium mt-0.5">${activeClient.phone || "—"}</dd>
+                  </div>
+                  <div>
+                    <dt class="text-xs font-semibold text-slate-400 uppercase">Notes</dt>
+                    <dd class="text-slate-800 font-medium mt-0.5">${activeClient.notes || "—"}</dd>
+                  </div>
+                </dl>
+              </div>
+
+              <div class="bg-white rounded-xl border border-slate-200 p-6 shadow-sm space-y-5">
+                <h3 class="text-base font-bold text-slate-900">Archived Documents (${clientDocs.length})</h3>
+
+                <form id="addDocForm" class="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-slate-50 p-4 rounded-xl border border-slate-200">
+                  <input type="hidden" name="client_id" value="${activeClient.id}" />
+                  <input name="doc_title" value="${state.newDoc.doc_title}" placeholder="Document title (e.g., Tax Card)" class="rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white" required />
+                  <input name="doc_category" value="${state.newDoc.doc_category}" placeholder="Category" class="rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white" />
+                  <input name="file_url" value="${state.newDoc.file_url}" placeholder="Document link (Drive / URL)" class="rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white" required />
+                  <button type="submit" class="sm:col-span-3 py-2 rounded-lg bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 transition">
+                    Add Document to Archive
+                  </button>
+                </form>
+
+                <div class="divide-y divide-slate-100">
+                  ${clientDocs.map(doc => `
+                    <div class="py-3 flex items-center justify-between gap-4">
+                      <div>
+                        <p class="text-sm font-semibold text-slate-800">${doc.doc_title}</p>
+                        <p class="text-xs text-slate-500">${doc.doc_category || "General"} • Uploaded by ${getUserName(doc.uploaded_by)}</p>
+                      </div>
+                      <a href="${doc.file_url}" target="_blank" rel="noopener noreferrer" class="text-xs font-semibold px-3 py-1.5 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50">
+                        Open File
+                      </a>
+                    </div>
+                  `).join("")}
+                  ${clientDocs.length === 0 ? `<p class="py-4 text-center text-sm text-slate-400">No archived documents for this client yet.</p>` : ""}
+                </div>
+              </div>
+            ` : `
+              <div class="bg-white rounded-xl border border-slate-200 p-10 text-center text-slate-400">
+                Select or register a client to view full archive details.
+              </div>
+            `}
+          </div>
+        </div>
+      `;
+    }
+
+    function renderTasks() {
+      const full = isFullAccess();
+      const list = full
+        ? state.tasks
+        : state.tasks.filter(t => t.assigned_to === state.currentUser?.id);
+
+      return `
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          ${full ? `
+            <form id="addTaskForm" class="lg:col-span-4 bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3.5 h-fit">
+              <h2 class="text-base font-bold text-slate-900">Assign New Task</h2>
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">Client *</label>
+                <select name="client_id" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white" required>
+                  ${state.clients.map(c => `<option value="${c.id}" ${state.newTask.client_id === c.id ? "selected" : ""}>${c.client_code} - ${c.company_name}</option>`).join("")}
+                </select>
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">Assign To Employee *</label>
+                <select name="assigned_to" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white" required>
+                  ${state.users.map(u => `<option value="${u.id}" ${state.newTask.assigned_to === u.id ? "selected" : ""}>${u.full_name} (${u.role})</option>`).join("")}
+                </select>
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">Task Title *</label>
+                <input name="title" value="${state.newTask.title}" placeholder="e.g., Monthly VAT Return" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" required />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">Initial Stage</label>
+                <select name="stage" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
+                  ${TASK_STAGES.map(st => `<option value="${st}" ${state.newTask.stage === st ? "selected" : ""}>${st}</option>`).join("")}
+                </select>
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">Due Date</label>
+                <input name="due_date" type="date" value="${state.newTask.due_date}" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">Steps / Instructions</label>
+                <textarea name="details" rows="3" placeholder="Step-by-step instructions for the employee..." class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">${state.newTask.details}</textarea>
+              </div>
+              <button type="submit" class="w-full py-2.5 rounded-lg bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 transition">
+                Dispatch Task
+              </button>
+            </form>
+          ` : ""}
+
+          <div class="${full ? "lg:col-span-8" : "lg:col-span-12"} bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
+            <h2 class="text-base font-bold text-slate-900">
+              ${full ? "All Dispatched Tasks" : "My Assigned Tasks (Update Stage)"}
+            </h2>
+            <div class="space-y-3">
+              ${list.map(t => `
+                <div class="p-4 rounded-xl border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div class="space-y-1">
+                    <div class="flex items-center gap-2 flex-wrap">
+                      <span class="text-xs font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-700">${getClientLabel(t.client_id)}</span>
+                      <span class="text-xs font-semibold px-2.5 py-0.5 rounded-full border ${stageBadgeClass(t.stage)}">${t.stage}</span>
+                    </div>
+                    <h3 class="text-sm font-bold text-slate-900">${t.title}</h3>
+                    ${t.details ? `<p class="text-xs text-slate-600">${t.details}</p>` : ""}
+                    <p class="text-xs text-slate-400">
+                      Assignee: <strong class="text-slate-600">${getUserName(t.assigned_to)}</strong>
+                      ${t.due_date ? ` • Due: ${t.due_date}` : ""}
+                    </p>
+                  </div>
+
+                  <div class="shrink-0">
+                    <label class="block text-[11px] font-semibold text-slate-500 mb-1">Update Stage</label>
+                    <select data-task-id="${t.id}" class="task-stage-select rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold bg-white cursor-pointer">
+                      ${TASK_STAGES.map(st => `<option value="${st}" ${t.stage === st ? "selected" : ""}>${st}</option>`).join("")}
+                    </select>
+                  </div>
+                </div>
+              `).join("")}
+              ${list.length === 0 ? `<p class="py-8 text-center text-sm text-slate-400">No tasks available.</p>` : ""}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderExpenses() {
+      const full = isFullAccess();
+      const visibleExpenses = full
+        ? state.expenses
+        : state.expenses.filter(e => e.employee_id === state.currentUser?.id);
+
+      return `
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <form id="addExpenseForm" class="lg:col-span-4 bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3.5 h-fit">
+            <h2 class="text-base font-bold text-slate-900">Log Expense for Client</h2>
+            <p class="text-xs text-slate-500">
+              ${full ? "Record or review expenses linked to a client." : "Log what you spent on a client (transportation, printing, photocopying, petty cash)."}
+            </p>
+            <div>
+              <label class="block text-xs font-semibold text-slate-600 mb-1">Client *</label>
+              <select name="client_id" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white" required>
+                ${state.clients.map(c => `<option value="${c.id}" ${state.newExpense.client_id === c.id ? "selected" : ""}>${c.client_code} - ${c.company_name}</option>`).join("")}
+              </select>
+            </div>
+            <div class="grid grid-cols-2 gap-3">
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">Expense Type</label>
+                <select name="expense_type" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
+                  ${EXPENSE_TYPES.map(tp => `<option value="${tp}" ${state.newExpense.expense_type === tp ? "selected" : ""}>${tp}</option>`).join("")}
+                </select>
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">Amount (EGP) *</label>
+                <input name="amount" type="number" step="0.01" value="${state.newExpense.amount}" placeholder="0.00" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" required />
+              </div>
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-600 mb-1">Date</label>
+              <input name="expense_date" type="date" value="${state.newExpense.expense_date}" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-600 mb-1">Details / What was done</label>
+              <textarea name="description" rows="2" placeholder="e.g., Tax authority visit & documents copy" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">${state.newExpense.description}</textarea>
+            </div>
+            <button type="submit" class="w-full py-2.5 rounded-lg bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 transition">
+              Submit Expense
+            </button>
+          </form>
+
+          <div class="lg:col-span-8 bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+            <h2 class="text-base font-bold text-slate-900 mb-4">
+              ${full ? "All Client Expenses" : "My Submitted Expenses"}
+            </h2>
+            <div class="overflow-x-auto">
+              <table class="w-full text-left border-collapse">
+                <thead>
+                  <tr class="border-b border-slate-200 text-xs font-semibold text-slate-500 uppercase">
+                    <th class="py-2.5 pr-3">Date</th>
+                    <th class="py-2.5 pr-3">Client</th>
+                    <th class="py-2.5 pr-3">Employee</th>
+                    <th class="py-2.5 pr-3">Type</th>
+                    <th class="py-2.5 pr-3">Details</th>
+                    <th class="py-2.5 text-right">Amount</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100 text-sm">
+                  ${visibleExpenses.map(ex => `
+                    <tr>
+                      <td class="py-3 pr-3 text-xs text-slate-500">${ex.expense_date || ""}</td>
+                      <td class="py-3 pr-3 font-medium text-slate-800">${getClientLabel(ex.client_id)}</td>
+                      <td class="py-3 pr-3 text-slate-600">${getUserName(ex.employee_id)}</td>
+                      <td class="py-3 pr-3"><span class="text-xs font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-700">${ex.expense_type}</span></td>
+                      <td class="py-3 pr-3 text-slate-600">${ex.description || "—"}</td>
+                      <td class="py-3 text-right font-bold text-slate-900">${Number(ex.amount || 0).toLocaleString()} EGP</td>
+                    </tr>
+                  `).join("")}
+                  ${visibleExpenses.length === 0 ? `<tr><td colspan="6" class="py-6 text-center text-slate-400">No expenses recorded yet.</td></tr>` : ""}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderStatement() {
+      if (!canViewStatement()) {
+        return `
+          <div class="bg-white rounded-xl border border-slate-200 p-10 text-center">
+            <h2 class="text-lg font-bold text-slate-900">Restricted Financial View</h2>
+            <p class="text-sm text-slate-500 mt-1">Only Adel Diab (Full Access) can view full client statements and totals.</p>
+          </div>
+        `;
+      }
+
+      const client = getClientById(state.selectedStatementClientId) || state.clients[0] || null;
+      if (!client) {
+        return `<div class="bg-white rounded-xl border border-slate-200 p-8 text-center text-slate-400">No clients available.</div>`;
+      }
+
+      const cExpenses = state.expenses.filter(e => e.client_id === client.id);
+      const totalExpenses = cExpenses.reduce((s, x) => s + (Number(x.amount) || 0), 0);
+      const officeFees = Number(client.office_fees) || 0;
+      const grandTotal = officeFees + totalExpenses;
+
+      const byEmployeeMap = {};
+      cExpenses.forEach(e => {
+        const name = getUserName(e.employee_id);
+        if (!byEmployeeMap[name]) byEmployeeMap[name] = { total: 0, items: [] };
+        byEmployeeMap[name].total += Number(e.amount) || 0;
+        byEmployeeMap[name].items.push(e);
+      });
+
+      const cItems = state.statementItems.filter(s => s.client_id === client.id);
+
+      return `
+        <div class="space-y-6">
+          <div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm flex flex-wrap items-center justify-between gap-4 no-print">
+            <div class="flex items-center gap-3 flex-wrap">
+              <label class="text-xs font-bold text-slate-600 uppercase">Select Client:</label>
+              <select id="statementClientSelect" class="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold bg-white">
+                ${state.clients.map(c => `<option value="${c.id}" ${c.id === client.id ? "selected" : ""}>${c.client_code} - ${c.company_name}</option>`).join("")}
+              </select>
+            </div>
+            <button onclick="window.print()" class="px-4 py-2 rounded-lg bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 transition">
+              Print Statement
+            </button>
+          </div>
+
+          <div class="bg-white rounded-xl border border-slate-200 p-6 shadow-sm print-card space-y-6">
+            <div class="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 pb-4">
+              <div>
+                <p class="text-xs font-bold uppercase text-indigo-600">Confidential — Full Access Statement</p>
+                <h2 class="text-2xl font-bold text-slate-900 mt-1">${client.company_name} (${client.client_code})</h2>
+                <p class="text-sm text-slate-500">Tax No: ${client.tax_number || "—"} • Tax Office: ${client.tax_office || "—"}</p>
+              </div>
+              <div class="text-right">
+                <p class="text-xs text-slate-500">Grand Total (Fees + Expenses)</p>
+                <p class="text-2xl font-bold text-slate-900">${grandTotal.toLocaleString()} EGP</p>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div class="p-4 rounded-xl bg-slate-50 border border-slate-200">
+                <p class="text-xs font-semibold text-slate-500">Office Fees</p>
+                <p class="text-lg font-bold text-slate-900 mt-1">${officeFees.toLocaleString()} EGP</p>
+                <div class="mt-2 flex gap-2 no-print">
+                  <input id="updateFeesInput" type="number" step="0.01" value="${officeFees}" class="w-28 rounded border border-slate-300 px-2 py-1 text-xs bg-white" />
+                  <button id="saveFeesBtn" data-client-id="${client.id}" class="px-2.5 py-1 rounded bg-slate-800 text-white text-xs font-medium">Update</button>
+                </div>
+              </div>
+              <div class="p-4 rounded-xl bg-slate-50 border border-slate-200">
+                <p class="text-xs font-semibold text-slate-500">Total Staff Expenses</p>
+                <p class="text-lg font-bold text-slate-900 mt-1">${totalExpenses.toLocaleString()} EGP</p>
+                <p class="text-xs text-slate-500 mt-1">${cExpenses.length} expense entries</p>
+              </div>
+              <div class="p-4 rounded-xl bg-indigo-50 border border-indigo-200">
+                <p class="text-xs font-semibold text-indigo-700">Total Client Balance</p>
+                <p class="text-lg font-bold text-indigo-900 mt-1">${grandTotal.toLocaleString()} EGP</p>
+                <p class="text-xs text-indigo-700 mt-1">Full financial summary</p>
+              </div>
+            </div>
+
+            <div>
+              <h3 class="text-sm font-bold text-slate-900 uppercase mb-3">Expenses Breakdown by Employee</h3>
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                ${Object.entries(byEmployeeMap).map(([empName, info]) => `
+                  <div class="p-4 rounded-xl border border-slate-200">
+                    <div class="flex items-center justify-between mb-2">
+                      <span class="font-bold text-sm text-slate-800">${empName}</span>
+                      <span class="font-bold text-sm text-slate-900">${info.total.toLocaleString()} EGP</span>
+                    </div>
+                    <ul class="text-xs text-slate-600 space-y-1">
+                      ${info.items.map(it => `
+                        <li class="flex justify-between">
+                          <span>• ${it.expense_type}: ${it.description || "—"}</span>
+                          <span class="font-semibold">${Number(it.amount).toLocaleString()}</span>
+                        </li>
+                      `).join("")}
+                    </ul>
+                  </div>
+                `).join("")}
+                ${Object.keys(byEmployeeMap).length === 0 ? `<p class="text-sm text-slate-400">No expenses logged for this client.</p>` : ""}
+              </div>
+            </div>
+
+            <div>
+              <h3 class="text-sm font-bold text-slate-900 uppercase mb-3">Client Requirements & Completed By</h3>
+
+              <form id="addStatementItemForm" class="grid grid-cols-1 sm:grid-cols-4 gap-2.5 bg-slate-50 p-3.5 rounded-xl border border-slate-200 mb-4 no-print">
+                <input type="hidden" name="client_id" value="${client.id}" />
+                <input name="requirement_title" value="${state.newStatementItem.requirement_title}" placeholder="Requirement / Item" class="sm:col-span-2 rounded-lg border border-slate-300 px-3 py-1.5 text-sm bg-white" required />
+                <select name="completed_by" class="rounded-lg border border-slate-300 px-3 py-1.5 text-sm bg-white">
+                  ${state.users.map(u => `<option value="${u.id}" ${state.newStatementItem.completed_by === u.id ? "selected" : ""}>Completed by: ${u.full_name}</option>`).join("")}
+                </select>
+                <button type="submit" class="rounded-lg bg-slate-900 text-white text-sm font-semibold py-1.5 hover:bg-slate-800">
+                  Add Item
+                </button>
+              </form>
+
+              <div class="overflow-x-auto">
+                <table class="w-full text-left border-collapse">
+                  <thead>
+                    <tr class="border-b border-slate-200 text-xs font-semibold text-slate-500 uppercase">
+                      <th class="py-2.5 pr-4">Date</th>
+                      <th class="py-2.5 pr-4">Requirement / Service</th>
+                      <th class="py-2.5 pr-4">Completed By</th>
+                      <th class="py-2.5">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-slate-100 text-sm">
+                    ${cItems.map(item => `
+                      <tr>
+                        <td class="py-2.5 pr-4 text-xs text-slate-500">${item.item_date || ""}</td>
+                        <td class="py-2.5 pr-4 font-medium text-slate-800">${item.requirement_title}</td>
+                        <td class="py-2.5 pr-4 font-semibold text-indigo-700">${getUserName(item.completed_by)}</td>
+                        <td class="py-2.5"><span class="text-xs px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 font-semibold">${item.status || "Completed"}</span></td>
+                      </tr>
+                    `).join("")}
+                    ${cItems.length === 0 ? `<tr><td colspan="4" class="py-4 text-center text-slate-400">No items added yet.</td></tr>` : ""}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderUsers() {
+      if (!isFullAccess()) {
+        return `
+          <div class="bg-white rounded-xl border border-slate-200 p-10 text-center">
+            <h2 class="text-lg font-bold text-slate-900">Access Denied</h2>
+            <p class="text-sm text-slate-500 mt-1">Only Adel Diab (Full Access) can manage users and permissions.</p>
+          </div>
+        `;
+      }
+
+      return `
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <form id="addUserForm" class="lg:col-span-4 bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3.5 h-fit">
+            <h2 class="text-base font-bold text-slate-900">Add Staff User</h2>
+            <div>
+              <label class="block text-xs font-semibold text-slate-600 mb-1">Full Name *</label>
+              <input name="full_name" value="${state.newUser.full_name}" placeholder="Employee Name" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" required />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-600 mb-1">Email *</label>
+              <input name="email" type="email" value="${state.newUser.email}" placeholder="name@eladl-office.com" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" required />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-600 mb-1">Access Level</label>
+              <select name="role" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
+                <option value="Staff">Staff</option>
+                <option value="Reviewer">Reviewer</option>
+                <option value="Full Access">Full Access</option>
+              </select>
+            </div>
+            <label class="flex items-center gap-2 text-xs text-slate-700 pt-1">
+              <input name="can_view_full_statement" type="checkbox" class="rounded border-slate-300" />
+              Allow viewing full client statements
+            </label>
+            <button type="submit" class="w-full py-2.5 rounded-lg bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 transition">
+              Create User
+            </button>
+          </form>
+
+          <div class="lg:col-span-8 bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+            <h2 class="text-base font-bold text-slate-900 mb-4">Users & Permissions (${state.users.length})</h2>
+            <div class="overflow-x-auto">
+              <table class="w-full text-left border-collapse">
+                <thead>
+                  <tr class="border-b border-slate-200 text-xs font-semibold text-slate-500 uppercase">
+                    <th class="py-2.5 pr-3">Name</th>
+                    <th class="py-2.5 pr-3">Role</th>
+                    <th class="py-2.5 pr-3">Full Statement</th>
+                    <th class="py-2.5 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100 text-sm">
+                  ${state.users.map(u => {
+                    const isAdel = u.role === "Full Access" || u.full_name.toLowerCase().includes("adel");
+                    return `
+                      <tr>
+                        <td class="py-3 pr-3">
+                          <p class="font-semibold text-slate-900">${u.full_name}</p>
+                          <p class="text-xs text-slate-400">${u.email}</p>
+                        </td>
+                        <td class="py-3 pr-3">
+                          <span class="text-xs font-semibold px-2.5 py-1 rounded-full ${isAdel ? "bg-indigo-50 text-indigo-700" : "bg-slate-100 text-slate-700"}">${u.role}</span>
+                        </td>
+                        <td class="py-3 pr-3 text-xs font-semibold ${isAdel || u.can_view_full_statement ? "text-emerald-700" : "text-slate-400"}">
+                          ${isAdel || u.can_view_full_statement ? "Allowed" : "Restricted"}
+                        </td>
+                        <td class="py-3 text-right">
+                          ${isAdel ? `<span class="text-xs text-slate-400">Owner</span>` : `
+                            <button data-user-id="${u.id}" class="toggle-stmt-btn text-xs font-semibold px-3 py-1 rounded border border-slate-300 hover:bg-slate-50">
+                              ${u.can_view_full_statement ? "Revoke Statement" : "Allow Statement"}
+                            </button>
+                          `}
+                        </td>
+                      </tr>
+                    `;
+                  }).join("")}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function render() {
+      const root = document.getElementById("app");
+      let bodyHtml = "";
+      if (state.activeTab === "dashboard") bodyHtml = renderDashboard();
+      else if (state.activeTab === "archive") bodyHtml = renderArchive();
+      else if (state.activeTab === "tasks") bodyHtml = renderTasks();
+      else if (state.activeTab === "expenses") bodyHtml = renderExpenses();
+      else if (state.activeTab === "statement") bodyHtml = renderStatement();
+      else if (state.activeTab === "users") bodyHtml = renderUsers();
+
+      root.innerHTML = `
+        ${renderTopNav()}
+        <main class="max-w-7xl mx-auto px-4 sm:px-6 py-6">
+          ${state.notice ? `
+            <div class="mb-4 px-4 py-3 rounded-xl text-sm font-medium border no-print ${
+              state.notice.type === "error"
+                ? "bg-red-50 text-red-700 border-red-200"
+                : "bg-emerald-50 text-emerald-700 border-emerald-200"
+            }">
+              ${state.notice.message}
+            </div>
+          ` : ""}
+          ${state.loading ? `
+            <div class="bg-white rounded-xl border border-slate-200 p-10 text-center text-sm text-slate-500">
+              Loading data from Supabase...
+            </div>
+          ` : bodyHtml}
+        </main>
+      `;
+
+      bindEvents();
+    }
+
+    function bindEvents() {
+      const userSelect = document.getElementById("activeUserSelect");
+      if (userSelect) {
+        userSelect.addEventListener("change", (e) => {
+          const picked = state.users.find(u => u.id === e.target.value);
+          if (picked) {
+            state.currentUser = picked;
+            if (!canViewStatement() && state.activeTab === "statement") state.activeTab = "dashboard";
+            if (!isFullAccess() && state.activeTab === "users") state.activeTab = "dashboard";
+            render();
+          }
+        });
+      }
+
+      document.querySelectorAll(".nav-tab-btn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          state.activeTab = btn.dataset.tab;
+          render();
+        });
+      });
+
+      const quickCodeInput = document.getElementById("quickCodeInput");
+      if (quickCodeInput) {
+        quickCodeInput.addEventListener("input", (e) => {
+          state.archiveSearchCode = e.target.value;
+        });
+      }
+      const quickLookupBtn = document.getElementById("quickLookupBtn");
+      if (quickLookupBtn) {
+        quickLookupBtn.addEventListener("click", () => {
+          const q = state.archiveSearchCode.trim().toLowerCase();
+          const match = state.clients.find(c =>
+            (c.client_code || "").toLowerCase().includes(q) ||
+            (c.company_name || "").toLowerCase().includes(q)
+          );
+          if (match) state.selectedArchiveClientId = match.id;
+          state.activeTab = "archive";
+          render();
+        });
+      }
+
+      const archiveSearchInput = document.getElementById("archiveSearchInput");
+      if (archiveSearchInput) {
+        archiveSearchInput.addEventListener("input", (e) => {
+          state.archiveSearchCode = e.target.value;
+          render();
+        });
+      }
+
+      document.querySelectorAll(".select-client-btn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          state.selectedArchiveClientId = btn.dataset.clientId;
+          render();
+        });
+      });
+
+      const addClientForm = document.getElementById("addClientForm");
+      if (addClientForm) {
+        addClientForm.addEventListener("submit", (e) => {
+          const fd = new FormData(addClientForm);
+          state.newClient = Object.fromEntries(fd.entries());
+          handleAddClient(e);
+        });
+      }
+
+      const addDocForm = document.getElementById("addDocForm");
+      if (addDocForm) {
+        addDocForm.addEventListener("submit", (e) => {
+          const fd = new FormData(addDocForm);
+          state.newDoc = Object.fromEntries(fd.entries());
+          handleAddDocument(e);
+        });
+      }
+
+      const addTaskForm = document.getElementById("addTaskForm");
+      if (addTaskForm) {
+        addTaskForm.addEventListener("submit", (e) => {
+          const fd = new FormData(addTaskForm);
+          state.newTask = Object.fromEntries(fd.entries());
+          handleAddTask(e);
+        });
+      }
+
+      document.querySelectorAll(".task-stage-select").forEach(sel => {
+        sel.addEventListener("change", (e) => {
+          handleTaskStageChange(e.target.dataset.taskId, e.target.value);
+        });
+      });
+
+      const addExpenseForm = document.getElementById("addExpenseForm");
+      if (addExpenseForm) {
+        addExpenseForm.addEventListener("submit", (e) => {
+          const fd = new FormData(addExpenseForm);
+          state.newExpense = Object.fromEntries(fd.entries());
+          handleAddExpense(e);
+        });
+      }
+
+      const statementClientSelect = document.getElementById("statementClientSelect");
+      if (statementClientSelect) {
+        statementClientSelect.addEventListener("change", (e) => {
+          state.selectedStatementClientId = e.target.value;
+          render();
+        });
+      }
+
+      const saveFeesBtn = document.getElementById("saveFeesBtn");
+      if (saveFeesBtn) {
+        saveFeesBtn.addEventListener("click", () => {
+          const val = document.getElementById("updateFeesInput")?.value;
+          handleUpdateClientFees(saveFeesBtn.dataset.clientId, val);
+        });
+      }
+
+      const addStatementItemForm = document.getElementById("addStatementItemForm");
+      if (addStatementItemForm) {
+        addStatementItemForm.addEventListener("submit", (e) => {
+          const fd = new FormData(addStatementItemForm);
+          state.newStatementItem = Object.fromEntries(fd.entries());
+          handleAddStatementItem(e);
+        });
+      }
+
+      const addUserForm = document.getElementById("addUserForm");
+      if (addUserForm) {
+        addUserForm.addEventListener("submit", (e) => {
+          const fd = new FormData(addUserForm);
+          state.newUser = {
+            full_name: fd.get("full_name"),
+            email: fd.get("email"),
+            role: fd.get("role"),
+            can_view_full_statement: fd.get("can_view_full_statement") === "on"
+          };
+          handleAddUser(e);
+        });
+      }
+
+      document.querySelectorAll(".toggle-stmt-btn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const u = state.users.find(x => x.id === btn.dataset.userId);
+          if (u) handleToggleUserStatementPerm(u);
+        });
+      });
+    }
+
+    loadAllData();
+  </script>
+</body>
+</html>
