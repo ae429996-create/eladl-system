@@ -228,7 +228,7 @@
       setTimeout(() => {
         state.notice = null;
         render();
-      }, 4500);
+      }, 6000);
     }
 
     function getClientPaidTotal(client) {
@@ -657,22 +657,14 @@
       const payNotes = (p.notes || "").trim();
 
       const { error } = await db.from("client_payments").insert([{
-        client_id: p.client_id,
+        client_id: String(p.client_id),
         amount: amountNum,
         payment_date: payDate,
-        notes: payNotes,
-        recorded_by: state.currentUser ? state.currentUser.id : null
+        notes: payNotes
       }]);
 
       if (error) {
-        return showNotice(
-          error.message.includes("client_payments")
-            ? (state.lang === "ar"
-                ? "برجاء إنشاء جدول client_payments في Supabase أولاً (موضح أسفل الكود)."
-                : "Please create the client_payments table in Supabase first.")
-            : error.message,
-          "error"
-        );
+        return showNotice(error.message || "Error inserting payment", "error");
       }
 
       const client = getClientById(p.client_id);
@@ -926,12 +918,7 @@
       if (!isFullAccess()) return showNotice("Only Adel Diab (Full Access) can settle client expenses.", "error");
       const { error } = await db.from("client_expenses").update({ is_settled: Boolean(nextSettled) }).eq("id", expenseId);
       if (error) {
-        return showNotice(
-          error.message.includes("is_settled")
-            ? "Please run the SQL script in Supabase first to add is_settled column."
-            : error.message,
-          "error"
-        );
+        return showNotice(error.message, "error");
       }
       showNotice(nextSettled ? "Expense settled on client." : "Expense reopened as unsettled.");
       await loadAllData();
@@ -1993,7 +1980,6 @@
     }
 
     function renderEmployeeStatement() {
-      const full = isFullAccess();
       const canCustody = canRecordCustody();
       const isAr = state.lang === "ar";
       const unit = isAr ? "ج.م" : "EGP";
