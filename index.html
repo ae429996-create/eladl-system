@@ -93,7 +93,7 @@
       },
       newDoc: { client_id: "", doc_title: "", doc_category: "Tax & Legal", file_url: "" },
       newTask: { client_id: "", assigned_to: "", title: "", details: "", stage: "Not Started", due_date: "" },
-      newExpense: { client_id: "", expense_type: "Transportation", amount: "", description: "", expense_date: new Date().toISOString().slice(0, 10) },
+      newExpense: { client_id: "", employee_id: "", expense_type: "Transportation", amount: "", description: "", expense_date: new Date().toISOString().slice(0, 10) },
       newCustody: { employee_id: "", amount: "", custody_type: "Custody", notes: "", custody_date: new Date().toISOString().slice(0, 10) },
       newStatementItem: { client_id: "", requirement_title: "", amount: "", completed_by: "", status: "Completed", item_date: new Date().toISOString().slice(0, 10) }
     };
@@ -112,9 +112,23 @@
       return state.currentUser.role === "Full Access" || state.currentUser.full_name.toLowerCase().includes("adel");
     }
 
+    function isReviewer() {
+      if (!state.currentUser) return false;
+      return state.currentUser.role === "Reviewer";
+    }
+
+    function canAuditExpenses() {
+      return isFullAccess() || isReviewer();
+    }
+
     function canViewStatement() {
       if (!state.currentUser) return false;
-      return isFullAccess() || Boolean(state.currentUser.can_view_full_statement);
+      return isFullAccess() || isReviewer() || Boolean(state.currentUser.can_view_full_statement);
+    }
+
+    function isAdelUser(u) {
+      if (!u) return false;
+      return u.role === "Full Access" || (u.full_name || "").toLowerCase().includes("adel");
     }
 
     function isWithinDateRange(dateStr, fromStr, toStr) {
@@ -149,7 +163,7 @@
             password: "123",
             email: "reviewer@eladl-office.com",
             role: "Reviewer",
-            can_view_full_statement: false,
+            can_view_full_statement: true,
             is_active: true
           },
           {
@@ -216,6 +230,9 @@
         if (!state.newExpense.client_id && state.clients.length > 0) {
           state.newExpense.client_id = state.clients[0].id;
         }
+        if (!state.newExpense.employee_id && state.currentUser) {
+          state.newExpense.employee_id = state.currentUser.id;
+        }
         if (!state.newStatementItem.client_id && state.clients.length > 0) {
           state.newStatementItem.client_id = state.clients[0].id;
         }
@@ -236,11 +253,6 @@
         state.loading = false;
         render();
       }
-    }
-
-    function isAdelUser(u) {
-      if (!u) return false;
-      return u.role === "Full Access" || (u.full_name || "").toLowerCase().includes("adel");
     }
 
     function handleLoginSubmit(e) {
@@ -271,6 +283,7 @@
       state.loginError = "";
       state.loginForm = { username: "", password: "" };
       state.activeTab = "dashboard";
+      state.newExpense.employee_id = matched.id;
       sessionStorage.setItem("eladl_active_user_id", String(matched.id));
       render();
     }
@@ -370,13 +383,15 @@
         return showNotice("This username already exists. Choose another one.", "error");
       }
 
+      const stmtAllowed = role === "Full Access" || role === "Reviewer" ? true : Boolean(can_view_full_statement);
+
       const { error } = await db.from("profiles").insert([{
         full_name: full_name.trim(),
         username: cleanUsername,
         password: password.trim(),
         email: (email || "").trim() || `${cleanUsername}@eladl-office.com`,
         role,
-        can_view_full_statement: role === "Full Access" ? true : Boolean(can_view_full_statement),
+        can_view_full_statement: stmtAllowed,
         is_active: true
       }]);
       if (error) return showNotice(error.message, "error");
@@ -528,7 +543,7 @@
         notes: "",
         custody_date: new Date().toISOString().slice(0, 10)
       };
-      showNotice("Employee custody / balance entry saved.");
+      showNotice("Employee custody entry saved.");
       await loadAllData();
     }
 
@@ -643,9 +658,13 @@
       if (!ex.client_id || !ex.amount || Number(ex.amount) <= 0) {
         return showNotice("Please choose a client and enter a valid amount.", "error");
       }
+      const targetEmpId = canAuditExpenses() && ex.employee_id
+        ? ex.employee_id
+        : (state.currentUser ? state.currentUser.id : null);
+
       const { error } = await db.from("client_expenses").insert([{
         client_id: ex.client_id,
-        employee_id: state.currentUser ? state.currentUser.id : null,
+        employee_id: targetEmpId,
         expense_type: ex.expense_type,
         amount: Number(ex.amount),
         description: ex.description.trim(),
@@ -655,18 +674,44 @@
       if (error) return showNotice(error.message, "error");
       state.newExpense = {
         client_id: ex.client_id,
+        employee_id: targetEmpId,
         expense_type: ex.expense_type,
         amount: "",
         description: "",
         expense_date: new Date().toISOString().slice(0, 10)
       };
-      showNotice("Expense recorded for the client.");
+      showNotice("Expense recorded and synced across staff, reviewer & management.");
+      await loadAllData();
+    }
+
+    async function handleEditExpenseReview(expenseId) {
+      if (!canAuditExpenses()) return showNotice("Only Reviewer or Full Access can audit/edit expenses.", "error");
+      const exp = state.expenses.find(x => String(x.id) === String(expenseId));
+      if (!exp) return;
+
+      const nextAmount = prompt("Review / Update Amount (EGP):", String(exp.amount ?? ""));
+      if (nextAmount === null) return;
+      const parsedAmount = Number(nextAmount);
+      if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+        return showNotice("Please enter a valid positive amount.", "error");
+      }
+
+      const nextDesc = prompt("Review / Update Details & Audit Note:", exp.description || "");
+      if (nextDesc === null) return;
+
+      const { error } = await db
+        .from("client_expenses")
+        .update({ amount: parsedAmount, description: nextDesc.trim() })
+        .eq("id", expenseId);
+
+      if (error) return showNotice(error.message, "error");
+      showNotice("Expense reviewed & updated. Synced with employee.");
       await loadAllData();
     }
 
     async function handleAddStatementItem(e) {
       e.preventDefault();
-      if (!isFullAccess()) return showNotice("Only Adel Diab can add statement items.", "error");
+      if (!canViewStatement()) return showNotice("You do not have permission to add statement items.", "error");
       const s = state.newStatementItem;
       if (!s.client_id || !s.requirement_title.trim()) {
         return showNotice("Client and requirement title are required.", "error");
@@ -1238,8 +1283,8 @@
     }
 
     function renderExpenses() {
-      const full = isFullAccess();
-      const baseExpenses = full
+      const auditor = canAuditExpenses();
+      const baseExpenses = auditor
         ? state.expenses
         : state.expenses.filter(e => String(e.employee_id) === String(state.currentUser?.id));
 
@@ -1270,9 +1315,13 @@
       return `
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <form id="addExpenseForm" class="lg:col-span-4 bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3.5 h-fit">
-            <h2 class="text-base font-bold text-slate-900">Log Expense for Client</h2>
+            <h2 class="text-base font-bold text-slate-900">
+              ${auditor ? "Log / Review Client Expense" : "Log Expense for Client"}
+            </h2>
             <p class="text-xs text-slate-500">
-              ${full ? "Search by client code and log or review expenses." : "Search by client code and log what you spent on a client."}
+              ${auditor
+                ? "Audit all client expenses or log an entry synced with the employee and owner."
+                : "Search by client code and log what you spent on a client."}
             </p>
             <div>
               <label class="block text-xs font-semibold text-slate-600 mb-1">Search by Client Code / Name</label>
@@ -1295,6 +1344,18 @@
                 ${matchingExpenseClients.length === 0 ? `<option value="">No matching client code</option>` : ""}
               </select>
             </div>
+            ${auditor ? `
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">Employee (Sync Target)</label>
+                <select name="employee_id" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
+                  ${state.users.map(u => `
+                    <option value="${u.id}" ${String(state.newExpense.employee_id || state.currentUser?.id) === String(u.id) ? "selected" : ""}>
+                      ${u.full_name} (${u.role})
+                    </option>
+                  `).join("")}
+                </select>
+              </div>
+            ` : ""}
             <div class="grid grid-cols-2 gap-3">
               <div>
                 <label class="block text-xs font-semibold text-slate-600 mb-1">Expense Type</label>
@@ -1323,7 +1384,7 @@
           <div class="lg:col-span-8 bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
             <div class="flex flex-wrap items-center justify-between gap-3">
               <h2 class="text-base font-bold text-slate-900">
-                ${full ? "All Client Expenses" : "My Submitted Expenses"}
+                ${auditor ? "All Client Expenses (Audit & Sync)" : "My Submitted Expenses"}
               </h2>
               <div class="flex items-center gap-2 flex-wrap">
                 <label class="text-xs font-semibold text-slate-600">From:</label>
@@ -1344,11 +1405,11 @@
                 <p class="text-base font-bold text-slate-900">${totalPeriodAmount.toLocaleString()} EGP</p>
               </div>
               <div>
-                <p class="text-[11px] font-semibold text-amber-700 uppercase">Unsettled / Open</p>
+                <p class="text-[11px] font-semibold text-amber-700 uppercase">Unsettled on Client</p>
                 <p class="text-base font-bold text-amber-900">${openPeriodAmount.toLocaleString()} EGP</p>
               </div>
               <div>
-                <p class="text-[11px] font-semibold text-emerald-700 uppercase">Settled</p>
+                <p class="text-[11px] font-semibold text-emerald-700 uppercase">Settled on Client</p>
                 <p class="text-base font-bold text-emerald-900">${settledPeriodAmount.toLocaleString()} EGP</p>
               </div>
             </div>
@@ -1361,9 +1422,10 @@
                     <th class="py-2.5 pr-3">Client</th>
                     <th class="py-2.5 pr-3">Employee</th>
                     <th class="py-2.5 pr-3">Type</th>
-                    <th class="py-2.5 pr-3">Status</th>
+                    <th class="py-2.5 pr-3">Client Status</th>
                     <th class="py-2.5 pr-3">Details</th>
                     <th class="py-2.5 text-right">Amount</th>
+                    ${auditor ? `<th class="py-2.5 pl-3 text-right">Audit</th>` : ""}
                   </tr>
                 </thead>
                 <tbody class="divide-y divide-slate-100 text-sm">
@@ -1379,14 +1441,21 @@
                             ? "bg-emerald-50 text-emerald-700 border-emerald-200"
                             : "bg-amber-50 text-amber-700 border-amber-200"
                         }">
-                          ${ex.is_settled ? "Settled" : "Open"}
+                          ${ex.is_settled ? "Settled" : "Unsettled"}
                         </span>
                       </td>
                       <td class="py-3 pr-3 text-slate-600">${ex.description || "—"}</td>
                       <td class="py-3 text-right font-bold text-slate-900">${Number(ex.amount || 0).toLocaleString()} EGP</td>
+                      ${auditor ? `
+                        <td class="py-3 pl-3 text-right">
+                          <button type="button" data-expense-id="${ex.id}" class="review-expense-btn text-xs font-semibold px-2.5 py-1 rounded border border-slate-300 text-slate-700 hover:bg-slate-50">
+                            Review / Edit
+                          </button>
+                        </td>
+                      ` : ""}
                     </tr>
                   `).join("")}
-                  ${visibleExpenses.length === 0 ? `<tr><td colspan="7" class="py-6 text-center text-slate-400">No expenses recorded for this selection.</td></tr>` : ""}
+                  ${visibleExpenses.length === 0 ? `<tr><td colspan="${auditor ? 8 : 7}" class="py-6 text-center text-slate-400">No expenses recorded for this selection.</td></tr>` : ""}
                 </tbody>
               </table>
             </div>
@@ -1405,20 +1474,24 @@
       const empExpenses = state.expenses.filter(e => String(e.employee_id) === String(targetUser?.id));
       const empCustody = state.custodyEntries.filter(c => String(c.employee_id) === String(targetUser?.id));
 
-      const totalCustody = empCustody.reduce((s, c) => s + (Number(c.amount) || 0), 0);
-      const totalLoggedExpenses = empExpenses.reduce((s, e) => s + (Number(e.amount) || 0), 0);
-      const settledExpenses = empExpenses.filter(e => e.is_settled).reduce((s, e) => s + (Number(e.amount) || 0), 0);
-      const unsettledExpenses = empExpenses.filter(e => !e.is_settled).reduce((s, e) => s + (Number(e.amount) || 0), 0);
+      // Custody / money given to employee
+      const custodyGiven = empCustody.reduce((s, c) => s + (Number(c.amount) || 0), 0);
+      // Total expenses logged by employee
+      const totalExpensesLogged = empExpenses.reduce((s, e) => s + (Number(e.amount) || 0), 0);
+      // Expenses already settled by client
+      const settledByClient = empExpenses.filter(e => e.is_settled).reduce((s, e) => s + (Number(e.amount) || 0), 0);
+      // Expenses still unsettled on client
+      const unsettledOnClient = empExpenses.filter(e => !e.is_settled).reduce((s, e) => s + (Number(e.amount) || 0), 0);
 
-      // Net balance: Custody/Advances given to employee minus total expenses logged
-      // Positive => Employee has remaining custody / owes office; Negative => Office owes employee
-      const netBalance = totalCustody - totalLoggedExpenses;
+      // Simple employee balance: Custody given - Expenses logged
+      // > 0 => Custody remaining with employee; < 0 => Amount owed to employee
+      const balanceDiff = custodyGiven - totalExpensesLogged;
 
       return `
         <div class="space-y-6">
           <div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm flex flex-wrap items-center justify-between gap-4">
             <div class="flex items-center gap-3 flex-wrap">
-              <h2 class="text-base font-bold text-slate-900">Employee Statement & Custody</h2>
+              <h2 class="text-base font-bold text-slate-900">Employee Custody & Expense Summary</h2>
               ${full ? `
                 <select id="employeeStatementSelect" class="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold bg-white">
                   ${state.users.map(u => `
@@ -1435,28 +1508,26 @@
             </div>
           </div>
 
-          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
-              <p class="text-xs font-semibold text-slate-500 uppercase">Custody / Advances Given</p>
-              <p class="text-2xl font-bold text-slate-900 mt-1">${totalCustody.toLocaleString()} EGP</p>
+              <p class="text-xs font-semibold text-slate-500 uppercase">Custody Given to Employee</p>
+              <p class="text-2xl font-bold text-slate-900 mt-1">${custodyGiven.toLocaleString()} EGP</p>
             </div>
             <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
-              <p class="text-xs font-semibold text-slate-500 uppercase">Total Logged Expenses</p>
-              <p class="text-2xl font-bold text-slate-900 mt-1">${totalLoggedExpenses.toLocaleString()} EGP</p>
-              <p class="text-xs text-slate-400 mt-1">Open: ${unsettledExpenses.toLocaleString()} • Settled: ${settledExpenses.toLocaleString()}</p>
-            </div>
-            <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
-              <p class="text-xs font-semibold text-emerald-700 uppercase">Settled by Client</p>
-              <p class="text-2xl font-bold text-emerald-900 mt-1">${settledExpenses.toLocaleString()} EGP</p>
+              <p class="text-xs font-semibold text-slate-500 uppercase">Expenses Logged by Employee</p>
+              <p class="text-2xl font-bold text-slate-900 mt-1">${totalExpensesLogged.toLocaleString()} EGP</p>
+              <p class="text-xs text-slate-500 mt-1">
+                Unsettled on client: ${unsettledOnClient.toLocaleString()} • Settled by client: ${settledByClient.toLocaleString()}
+              </p>
             </div>
             <div class="rounded-xl border p-5 shadow-sm ${
-              netBalance >= 0 ? "bg-indigo-50 border-indigo-200" : "bg-amber-50 border-amber-200"
+              balanceDiff >= 0 ? "bg-indigo-50 border-indigo-200" : "bg-amber-50 border-amber-200"
             }">
-              <p class="text-xs font-semibold uppercase ${netBalance >= 0 ? "text-indigo-700" : "text-amber-800"}">
-                ${netBalance >= 0 ? "Remaining Custody (On Employee)" : "Due to Employee (Office Owes)"}
+              <p class="text-xs font-semibold uppercase ${balanceDiff >= 0 ? "text-indigo-700" : "text-amber-800"}">
+                ${balanceDiff >= 0 ? "Custody Remaining With Employee" : "Due to Employee"}
               </p>
-              <p class="text-2xl font-bold mt-1 ${netBalance >= 0 ? "text-indigo-950" : "text-amber-950"}">
-                ${Math.abs(netBalance).toLocaleString()} EGP
+              <p class="text-2xl font-bold mt-1 ${balanceDiff >= 0 ? "text-indigo-950" : "text-amber-950"}">
+                ${Math.abs(balanceDiff).toLocaleString()} EGP
               </p>
             </div>
           </div>
@@ -1464,7 +1535,7 @@
           <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
             ${full ? `
               <form id="addCustodyForm" class="lg:col-span-4 bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3.5 h-fit">
-                <h3 class="text-base font-bold text-slate-900">Record Custody / Advance</h3>
+                <h3 class="text-base font-bold text-slate-900">Give Custody to Employee</h3>
                 <div>
                   <label class="block text-xs font-semibold text-slate-600 mb-1">Employee *</label>
                   <select name="employee_id" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white" required>
@@ -1480,36 +1551,27 @@
                   <input name="amount" type="number" step="0.01" value="${state.newCustody.amount}" placeholder="0.00" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" required />
                 </div>
                 <div>
-                  <label class="block text-xs font-semibold text-slate-600 mb-1">Type</label>
-                  <select name="custody_type" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
-                    <option value="Custody">Custody (عهدة)</option>
-                    <option value="Advance">Advance (سلفة)</option>
-                    <option value="Reimbursement">Reimbursement (سداد مصروف)</option>
-                  </select>
-                </div>
-                <div>
                   <label class="block text-xs font-semibold text-slate-600 mb-1">Date</label>
                   <input name="custody_date" type="date" value="${state.newCustody.custody_date}" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                 </div>
                 <div>
                   <label class="block text-xs font-semibold text-slate-600 mb-1">Notes</label>
-                  <input name="notes" value="${state.newCustody.notes}" placeholder="e.g., Field expenses custody" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                  <input name="notes" value="${state.newCustody.notes}" placeholder="e.g., Weekly custody" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                 </div>
                 <button type="submit" class="w-full py-2.5 rounded-lg bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 transition">
-                  Save Custody Entry
+                  Add Custody
                 </button>
               </form>
             ` : ""}
 
             <div class="${full ? "lg:col-span-8" : "lg:col-span-12"} space-y-6">
               <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
-                <h3 class="text-base font-bold text-slate-900 mb-3">Custody & Settlement Entries (${empCustody.length})</h3>
+                <h3 class="text-base font-bold text-slate-900 mb-3">Custody Given (${empCustody.length})</h3>
                 <div class="overflow-x-auto">
                   <table class="w-full text-left border-collapse">
                     <thead>
                       <tr class="border-b border-slate-200 text-xs font-semibold text-slate-500 uppercase">
                         <th class="py-2 pr-3">Date</th>
-                        <th class="py-2 pr-3">Type</th>
                         <th class="py-2 pr-3">Notes</th>
                         <th class="py-2 text-right">Amount</th>
                       </tr>
@@ -1518,19 +1580,18 @@
                       ${empCustody.map(c => `
                         <tr>
                           <td class="py-2.5 pr-3 text-xs text-slate-500">${c.custody_date || ""}</td>
-                          <td class="py-2.5 pr-3"><span class="text-xs font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-700">${c.custody_type || "Custody"}</span></td>
                           <td class="py-2.5 pr-3 text-slate-600">${c.notes || "—"}</td>
                           <td class="py-2.5 text-right font-bold text-slate-900">${Number(c.amount || 0).toLocaleString()} EGP</td>
                         </tr>
                       `).join("")}
-                      ${empCustody.length === 0 ? `<tr><td colspan="4" class="py-4 text-center text-slate-400">No custody entries recorded yet.</td></tr>` : ""}
+                      ${empCustody.length === 0 ? `<tr><td colspan="3" class="py-4 text-center text-slate-400">No custody entries recorded yet.</td></tr>` : ""}
                     </tbody>
                   </table>
                 </div>
               </div>
 
               <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
-                <h3 class="text-base font-bold text-slate-900 mb-3">Employee Expenses & Client Settlement Status (${empExpenses.length})</h3>
+                <h3 class="text-base font-bold text-slate-900 mb-3">Employee Expenses & Client Settlement (${empExpenses.length})</h3>
                 <div class="overflow-x-auto">
                   <table class="w-full text-left border-collapse">
                     <thead>
@@ -1554,7 +1615,7 @@
                                 ? "bg-emerald-50 text-emerald-700 border-emerald-200"
                                 : "bg-amber-50 text-amber-700 border-amber-200"
                             }">
-                              ${ex.is_settled ? "Settled by Client" : "Open"}
+                              ${ex.is_settled ? "Settled on Client" : "Unsettled on Client"}
                             </span>
                           </td>
                           <td class="py-2.5 text-right font-bold text-slate-900">${Number(ex.amount || 0).toLocaleString()} EGP</td>
@@ -1576,7 +1637,7 @@
         return `
           <div class="bg-white rounded-xl border border-slate-200 p-10 text-center">
             <h2 class="text-lg font-bold text-slate-900">Restricted Financial View</h2>
-            <p class="text-sm text-slate-500 mt-1">Only Adel Diab (Full Access) can view full client statements and totals.</p>
+            <p class="text-sm text-slate-500 mt-1">Only Adel Diab (Full Access) and authorized reviewers can view client statements.</p>
           </div>
         `;
       }
@@ -1610,7 +1671,6 @@
 
       const openExpensesTotal = openExpenses.reduce((s, x) => s + (Number(x.amount) || 0), 0);
       const settledExpensesTotal = settledExpensesList.reduce((s, x) => s + (Number(x.amount) || 0), 0);
-      const totalPeriodExpenses = openExpensesTotal + settledExpensesTotal;
 
       const officeFees = Number(client.office_fees) || 0;
       const grandTotal = officeFees + openExpensesTotal;
@@ -1660,7 +1720,7 @@
             <div class="flex items-center gap-2">
               ${full && openExpenses.length > 0 ? `
                 <button id="settleAllClientExpensesBtn" data-client-id="${client.id}" type="button" class="px-3.5 py-2 rounded-lg bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 transition">
-                  Settle Open Expenses (${openExpensesTotal.toLocaleString()} EGP)
+                  Settle Client Expenses (${openExpensesTotal.toLocaleString()} EGP)
                 </button>
               ` : ""}
               <button onclick="window.print()" class="px-4 py-2 rounded-lg bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 transition">
@@ -1672,12 +1732,12 @@
           <div class="bg-white rounded-xl border border-slate-200 p-6 shadow-sm print-card space-y-6">
             <div class="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 pb-4">
               <div>
-                <p class="text-xs font-bold uppercase text-indigo-600">Confidential — Full Access Statement</p>
+                <p class="text-xs font-bold uppercase text-indigo-600">${full ? "Confidential — Full Access Statement" : "Audit & Financial Statement"}</p>
                 <h2 class="text-2xl font-bold text-slate-900 mt-1">${client.company_name} (${client.client_code})</h2>
                 <p class="text-sm text-slate-500">Tax No: ${client.tax_number || "—"} • Tax Office: ${client.tax_office || "—"}</p>
               </div>
               <div class="text-right">
-                <p class="text-xs text-slate-500">Grand Total (Fees + Open Expenses)</p>
+                <p class="text-xs text-slate-500">Grand Total (Fees + Unsettled Expenses)</p>
                 <p class="text-2xl font-bold text-slate-900">${grandTotal.toLocaleString()} EGP</p>
                 <p class="text-xs text-emerald-700 font-semibold mt-0.5">Settled Expenses: ${settledExpensesTotal.toLocaleString()} EGP</p>
               </div>
@@ -1695,9 +1755,9 @@
                 ` : ""}
               </div>
               <div class="p-4 rounded-xl bg-slate-50 border border-slate-200">
-                <p class="text-xs font-semibold text-slate-500">Open Staff Expenses</p>
+                <p class="text-xs font-semibold text-slate-500">Unsettled Client Expenses</p>
                 <p class="text-lg font-bold text-slate-900 mt-1">${openExpensesTotal.toLocaleString()} EGP</p>
-                <p class="text-xs text-slate-500 mt-1">Period Total: ${totalPeriodExpenses.toLocaleString()} EGP (${cExpenses.length} entries)</p>
+                <p class="text-xs text-emerald-700 mt-1">Settled: ${settledExpensesTotal.toLocaleString()} EGP</p>
               </div>
               ${full ? `
                 <div class="p-4 rounded-xl bg-emerald-50 border border-emerald-200">
@@ -1717,7 +1777,7 @@
                 <div class="sm:col-span-2 p-4 rounded-xl bg-indigo-50 border border-indigo-200">
                   <p class="text-xs font-semibold text-indigo-700">Total Client Balance</p>
                   <p class="text-lg font-bold text-indigo-900 mt-1">${grandTotal.toLocaleString()} EGP</p>
-                  <p class="text-xs text-indigo-700 mt-1">Full financial summary</p>
+                  <p class="text-xs text-indigo-700 mt-1">Audit & financial summary</p>
                 </div>
               `}
             </div>
@@ -1729,9 +1789,9 @@
                   <div class="p-4 rounded-xl border border-slate-200 space-y-2.5">
                     <div class="flex items-center justify-between">
                       <span class="font-bold text-sm text-slate-800">${empName}</span>
-                      <span class="font-bold text-sm text-slate-900">Open: ${info.openTotal.toLocaleString()} EGP</span>
+                      <span class="font-bold text-sm text-slate-900">Unsettled: ${info.openTotal.toLocaleString()} EGP</span>
                     </div>
-                    <p class="text-[11px] text-emerald-700 font-semibold">Settled for employee: ${info.settledTotal.toLocaleString()} EGP</p>
+                    <p class="text-[11px] text-emerald-700 font-semibold">Settled on client: ${info.settledTotal.toLocaleString()} EGP</p>
                     <ul class="text-xs text-slate-600 space-y-1.5">
                       ${info.items.map(it => `
                         <li class="flex items-center justify-between gap-2 py-1 border-t border-slate-100">
@@ -1753,7 +1813,7 @@
                             </button>
                           ` : `
                             <span class="text-[11px] font-semibold ${it.is_settled ? "text-emerald-700" : "text-amber-700"}">
-                              ${it.is_settled ? "Settled" : "Open"}
+                              ${it.is_settled ? "Settled" : "Unsettled"}
                             </span>
                           `}
                         </li>
@@ -2176,6 +2236,12 @@
           handleAddExpense(e);
         });
       }
+
+      document.querySelectorAll(".review-expense-btn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          handleEditExpenseReview(btn.dataset.expenseId);
+        });
+      });
 
       const employeeStatementSelect = document.getElementById("employeeStatementSelect");
       if (employeeStatementSelect) {
