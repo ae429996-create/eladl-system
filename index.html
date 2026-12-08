@@ -61,7 +61,9 @@
       statementItems: [],
       archiveSearchCode: "",
       statementSearchQuery: "",
+      expenseClientSearch: "",
       taskEmployeeFilter: "ALL",
+      taskStageFilter: "ALL",
       selectedArchiveClientId: "",
       selectedStatementClientId: "",
       newUser: {
@@ -80,6 +82,7 @@
         tax_office: "",
         phone: "",
         office_fees: 0,
+        paid_amount: 0,
         notes: ""
       },
       newDoc: { client_id: "", doc_title: "", doc_category: "Tax & Legal", file_url: "" },
@@ -273,23 +276,39 @@
       }
     }
 
-    function renderStageCounters(tasksList, scopeLabel) {
+    function renderStageCounters(tasksList, scopeLabel, targetTabForFilter = null) {
       return `
         <div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3">
           <div class="flex items-center justify-between flex-wrap gap-2">
             <h3 class="text-xs font-bold uppercase tracking-wide text-slate-600">
               Task Stage Breakdown (${scopeLabel})
             </h3>
-            <span class="text-xs font-semibold text-slate-500">Total: ${tasksList.length}</span>
+            <div class="flex items-center gap-2">
+              ${state.taskStageFilter !== "ALL" ? `
+                <button type="button" data-stage-filter="ALL" class="stage-filter-card text-xs font-bold px-2.5 py-1 rounded-lg bg-slate-900 text-white hover:bg-slate-800 transition">
+                  Show All Stages (${tasksList.length})
+                </button>
+              ` : `
+                <span class="text-xs font-semibold text-slate-500">Total: ${tasksList.length}</span>
+              `}
+            </div>
           </div>
           <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
             ${TASK_STAGES.map(stage => {
               const count = tasksList.filter(t => t.stage === stage).length;
+              const isSelected = state.taskStageFilter === stage;
               return `
-                <div class="rounded-xl border p-3.5 ${stageBadgeClass(stage)}">
+                <button
+                  type="button"
+                  data-stage-filter="${stage}"
+                  data-target-tab="${targetTabForFilter || ""}"
+                  class="stage-filter-card text-left rounded-xl border p-3.5 transition cursor-pointer hover:shadow-sm ${stageBadgeClass(stage)} ${
+                    isSelected ? "ring-2 ring-slate-900" : ""
+                  }"
+                >
                   <p class="text-[11px] font-bold uppercase tracking-wide opacity-90">${stage}</p>
                   <p class="text-2xl font-bold mt-1">${count}</p>
-                </div>
+                </button>
               `;
             }).join("")}
           </div>
@@ -383,6 +402,22 @@
       const { error } = await db.from("clients").update({ office_fees: Number(newFees) || 0 }).eq("id", clientId);
       if (error) return showNotice(error.message, "error");
       showNotice("Office fees updated.");
+      await loadAllData();
+    }
+
+    async function handleUpdateClientPaid(clientId, newPaid) {
+      if (!isFullAccess()) return showNotice("Only Adel Diab (Full Access) can update paid amount.", "error");
+      const cleanPaid = Math.max(0, Number(newPaid) || 0);
+      const { error } = await db.from("clients").update({ paid_amount: cleanPaid }).eq("id", clientId);
+      if (error) {
+        return showNotice(
+          error.message.includes("paid_amount")
+            ? 'Run in Supabase SQL Editor: ALTER TABLE public.clients ADD COLUMN IF NOT EXISTS paid_amount NUMERIC DEFAULT 0;'
+            : error.message,
+          "error"
+        );
+      }
+      showNotice("Paid amount updated.");
       await loadAllData();
     }
 
@@ -672,6 +707,10 @@
         ? state.tasks
         : state.tasks.filter(t => t.assigned_to === state.currentUser?.id);
 
+      const filteredPreviewTasks = state.taskStageFilter === "ALL"
+        ? visibleTasks
+        : visibleTasks.filter(t => t.stage === state.taskStageFilter);
+
       const totalFees = state.clients.reduce((sum, c) => sum + (Number(c.office_fees) || 0), 0);
       const totalExpenses = state.expenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
 
@@ -728,7 +767,9 @@
           <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
             <div class="flex items-center justify-between mb-4">
               <h2 class="text-base font-bold text-slate-900">
-                ${full ? "Recent Tasks & Progress" : "My Tasks & Stages"}
+                ${state.taskStageFilter === "ALL"
+                  ? (full ? "Recent Tasks & Progress" : "My Tasks & Stages")
+                  : `${state.taskStageFilter} Tasks (${filteredPreviewTasks.length})`}
               </h2>
               <button data-tab="tasks" class="nav-tab-btn text-xs font-semibold text-indigo-600 hover:underline">
                 View all tasks
@@ -745,7 +786,7 @@
                   </tr>
                 </thead>
                 <tbody class="divide-y divide-slate-100 text-sm">
-                  ${visibleTasks.slice(0, 6).map(t => `
+                  ${filteredPreviewTasks.slice(0, 6).map(t => `
                     <tr>
                       <td class="py-3 pr-4 font-medium text-slate-800">${getClientLabel(t.client_id)}</td>
                       <td class="py-3 pr-4 text-slate-700">${t.title}</td>
@@ -757,8 +798,8 @@
                       </td>
                     </tr>
                   `).join("")}
-                  ${visibleTasks.length === 0 ? `
-                    <tr><td colspan="4" class="py-6 text-center text-slate-400">No tasks found.</td></tr>
+                  ${filteredPreviewTasks.length === 0 ? `
+                    <tr><td colspan="4" class="py-6 text-center text-slate-400">No tasks in this stage.</td></tr>
                   ` : ""}
                 </tbody>
               </table>
@@ -942,9 +983,13 @@
         ? state.tasks
         : state.tasks.filter(t => t.assigned_to === state.currentUser?.id);
 
-      const list = full && state.taskEmployeeFilter !== "ALL"
+      const employeeScopedTasks = full && state.taskEmployeeFilter !== "ALL"
         ? baseTasks.filter(t => String(t.assigned_to) === String(state.taskEmployeeFilter))
         : baseTasks;
+
+      const list = state.taskStageFilter === "ALL"
+        ? employeeScopedTasks
+        : employeeScopedTasks.filter(t => t.stage === state.taskStageFilter);
 
       const counterScopeLabel = full
         ? (state.taskEmployeeFilter === "ALL"
@@ -954,7 +999,7 @@
 
       return `
         <div class="space-y-6">
-          ${renderStageCounters(list, counterScopeLabel)}
+          ${renderStageCounters(employeeScopedTasks, counterScopeLabel)}
 
           <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
             ${full ? `
@@ -998,9 +1043,16 @@
 
             <div class="${full ? "lg:col-span-8" : "lg:col-span-12"} bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
               <div class="flex flex-wrap items-center justify-between gap-3">
-                <h2 class="text-base font-bold text-slate-900">
-                  ${full ? "All Dispatched Tasks" : "My Assigned Tasks (Update Stage)"}
-                </h2>
+                <div class="flex items-center gap-2 flex-wrap">
+                  <h2 class="text-base font-bold text-slate-900">
+                    ${state.taskStageFilter === "ALL"
+                      ? (full ? "All Dispatched Tasks" : "My Assigned Tasks (Update Stage)")
+                      : `${state.taskStageFilter} Tasks`}
+                  </h2>
+                  <span class="text-xs font-bold px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700">
+                    ${list.length}
+                  </span>
+                </div>
                 ${full ? `
                   <div class="flex items-center gap-2">
                     <label class="text-xs font-semibold text-slate-600">Employee:</label>
@@ -1060,7 +1112,7 @@
                     ` : ""}
                   </div>
                 `).join("")}
-                ${list.length === 0 ? `<p class="py-8 text-center text-sm text-slate-400">No tasks available.</p>` : ""}
+                ${list.length === 0 ? `<p class="py-8 text-center text-sm text-slate-400">No tasks in this selection.</p>` : ""}
               </div>
             </div>
           </div>
@@ -1074,17 +1126,44 @@
         ? state.expenses
         : state.expenses.filter(e => e.employee_id === state.currentUser?.id);
 
+      const eq = state.expenseClientSearch.trim().toLowerCase();
+      const matchingExpenseClients = eq
+        ? state.clients.filter(c =>
+            (c.client_code || "").toLowerCase().includes(eq) ||
+            (c.company_name || "").toLowerCase().includes(eq)
+          )
+        : state.clients;
+
+      const selectedExpClientId = matchingExpenseClients.some(c => String(c.id) === String(state.newExpense.client_id))
+        ? state.newExpense.client_id
+        : (matchingExpenseClients[0]?.id || "");
+
       return `
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <form id="addExpenseForm" class="lg:col-span-4 bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3.5 h-fit">
             <h2 class="text-base font-bold text-slate-900">Log Expense for Client</h2>
             <p class="text-xs text-slate-500">
-              ${full ? "Record or review expenses linked to a client." : "Log what you spent on a client (transportation, printing, photocopying, petty cash)."}
+              ${full ? "Search by client code and log or review expenses." : "Search by client code and log what you spent on a client."}
             </p>
             <div>
-              <label class="block text-xs font-semibold text-slate-600 mb-1">Client *</label>
+              <label class="block text-xs font-semibold text-slate-600 mb-1">Search by Client Code / Name</label>
+              <input
+                id="expenseClientSearchInput"
+                type="text"
+                value="${state.expenseClientSearch}"
+                placeholder="Type client code (e.g., C-101)..."
+                class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-slate-900"
+              />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-600 mb-1">Client * (${matchingExpenseClients.length})</label>
               <select name="client_id" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white" required>
-                ${state.clients.map(c => `<option value="${c.id}" ${state.newExpense.client_id === c.id ? "selected" : ""}>${c.client_code} - ${c.company_name}</option>`).join("")}
+                ${matchingExpenseClients.map(c => `
+                  <option value="${c.id}" ${String(selectedExpClientId) === String(c.id) ? "selected" : ""}>
+                    ${c.client_code} - ${c.company_name}
+                  </option>
+                `).join("")}
+                ${matchingExpenseClients.length === 0 ? `<option value="">No matching client code</option>` : ""}
               </select>
             </div>
             <div class="grid grid-cols-2 gap-3">
@@ -1158,6 +1237,7 @@
         `;
       }
 
+      const full = isFullAccess();
       const sq = state.statementSearchQuery.trim().toLowerCase();
       const matchingClients = sq
         ? state.clients.filter(c =>
@@ -1180,6 +1260,8 @@
       const totalExpenses = cExpenses.reduce((s, x) => s + (Number(x.amount) || 0), 0);
       const officeFees = Number(client.office_fees) || 0;
       const grandTotal = officeFees + totalExpenses;
+      const paidAmount = Number(client.paid_amount) || 0;
+      const remainingAmount = grandTotal - paidAmount;
 
       const byEmployeeMap = {};
       cExpenses.forEach(e => {
@@ -1225,25 +1307,43 @@
               </div>
             </div>
 
-            <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <div class="p-4 rounded-xl bg-slate-50 border border-slate-200">
                 <p class="text-xs font-semibold text-slate-500">Office Fees</p>
                 <p class="text-lg font-bold text-slate-900 mt-1">${officeFees.toLocaleString()} EGP</p>
-                <div class="mt-2 flex gap-2 no-print">
-                  <input id="updateFeesInput" type="number" step="0.01" value="${officeFees}" class="w-28 rounded border border-slate-300 px-2 py-1 text-xs bg-white" />
-                  <button id="saveFeesBtn" data-client-id="${client.id}" class="px-2.5 py-1 rounded bg-slate-800 text-white text-xs font-medium">Update</button>
-                </div>
+                ${full ? `
+                  <div class="mt-2 flex gap-2 no-print">
+                    <input id="updateFeesInput" type="number" step="0.01" value="${officeFees}" class="w-28 rounded border border-slate-300 px-2 py-1 text-xs bg-white" />
+                    <button id="saveFeesBtn" data-client-id="${client.id}" class="px-2.5 py-1 rounded bg-slate-800 text-white text-xs font-medium">Update</button>
+                  </div>
+                ` : ""}
               </div>
               <div class="p-4 rounded-xl bg-slate-50 border border-slate-200">
                 <p class="text-xs font-semibold text-slate-500">Total Staff Expenses</p>
                 <p class="text-lg font-bold text-slate-900 mt-1">${totalExpenses.toLocaleString()} EGP</p>
                 <p class="text-xs text-slate-500 mt-1">${cExpenses.length} expense entries</p>
               </div>
-              <div class="p-4 rounded-xl bg-indigo-50 border border-indigo-200">
-                <p class="text-xs font-semibold text-indigo-700">Total Client Balance</p>
-                <p class="text-lg font-bold text-indigo-900 mt-1">${grandTotal.toLocaleString()} EGP</p>
-                <p class="text-xs text-indigo-700 mt-1">Full financial summary</p>
-              </div>
+              ${full ? `
+                <div class="p-4 rounded-xl bg-emerald-50 border border-emerald-200">
+                  <p class="text-xs font-semibold text-emerald-700">Paid by Client</p>
+                  <p class="text-lg font-bold text-emerald-900 mt-1">${paidAmount.toLocaleString()} EGP</p>
+                  <div class="mt-2 flex gap-2 no-print">
+                    <input id="updatePaidInput" type="number" step="0.01" value="${paidAmount}" class="w-28 rounded border border-emerald-300 px-2 py-1 text-xs bg-white" />
+                    <button id="savePaidBtn" data-client-id="${client.id}" class="px-2.5 py-1 rounded bg-emerald-700 text-white text-xs font-medium hover:bg-emerald-800">Save Paid</button>
+                  </div>
+                </div>
+                <div class="p-4 rounded-xl border ${remainingAmount > 0 ? "bg-amber-50 border-amber-200" : "bg-indigo-50 border-indigo-200"}">
+                  <p class="text-xs font-semibold ${remainingAmount > 0 ? "text-amber-800" : "text-indigo-700"}">Remaining Balance</p>
+                  <p class="text-lg font-bold ${remainingAmount > 0 ? "text-amber-950" : "text-indigo-900"} mt-1">${remainingAmount.toLocaleString()} EGP</p>
+                  <p class="text-xs ${remainingAmount > 0 ? "text-amber-700" : "text-indigo-700"} mt-1">Total ${grandTotal.toLocaleString()} - Paid ${paidAmount.toLocaleString()}</p>
+                </div>
+              ` : `
+                <div class="sm:col-span-2 p-4 rounded-xl bg-indigo-50 border border-indigo-200">
+                  <p class="text-xs font-semibold text-indigo-700">Total Client Balance</p>
+                  <p class="text-lg font-bold text-indigo-900 mt-1">${grandTotal.toLocaleString()} EGP</p>
+                  <p class="text-xs text-indigo-700 mt-1">Full financial summary</p>
+                </div>
+              `}
             </div>
 
             <div>
@@ -1472,6 +1572,17 @@
         });
       });
 
+      document.querySelectorAll(".stage-filter-card").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const nextStage = btn.dataset.stageFilter || "ALL";
+          state.taskStageFilter = nextStage;
+          if (btn.dataset.targetTab) {
+            state.activeTab = btn.dataset.targetTab;
+          }
+          render();
+        });
+      });
+
       const quickCodeInput = document.getElementById("quickCodeInput");
       if (quickCodeInput) {
         quickCodeInput.addEventListener("input", (e) => {
@@ -1586,6 +1697,28 @@
         });
       });
 
+      const expenseClientSearchInput = document.getElementById("expenseClientSearchInput");
+      if (expenseClientSearchInput) {
+        expenseClientSearchInput.addEventListener("input", (e) => {
+          const pos = e.target.selectionStart;
+          state.expenseClientSearch = e.target.value;
+          const eq = state.expenseClientSearch.trim().toLowerCase();
+          if (eq) {
+            const firstMatch = state.clients.find(c =>
+              (c.client_code || "").toLowerCase().includes(eq) ||
+              (c.company_name || "").toLowerCase().includes(eq)
+            );
+            if (firstMatch) state.newExpense.client_id = firstMatch.id;
+          }
+          render();
+          const nextInput = document.getElementById("expenseClientSearchInput");
+          if (nextInput) {
+            nextInput.focus();
+            nextInput.setSelectionRange(pos, pos);
+          }
+        });
+      }
+
       const addExpenseForm = document.getElementById("addExpenseForm");
       if (addExpenseForm) {
         addExpenseForm.addEventListener("submit", (e) => {
@@ -1630,6 +1763,14 @@
         saveFeesBtn.addEventListener("click", () => {
           const val = document.getElementById("updateFeesInput")?.value;
           handleUpdateClientFees(saveFeesBtn.dataset.clientId, val);
+        });
+      }
+
+      const savePaidBtn = document.getElementById("savePaidBtn");
+      if (savePaidBtn) {
+        savePaidBtn.addEventListener("click", () => {
+          const val = document.getElementById("updatePaidInput")?.value;
+          handleUpdateClientPaid(savePaidBtn.dataset.clientId, val);
         });
       }
 
