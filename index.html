@@ -2282,6 +2282,14 @@
         isWithinDateRange(e.expense_date, state.statementDateFrom, state.statementDateTo)
       );
 
+      const employeeBreakdown = state.users
+        .map(u => {
+          const rows = dateFilteredClientExpenses.filter(e => String(e.employee_id) === String(u.id));
+          const total = rows.reduce((s, x) => s + (Number(x.amount) || 0), 0);
+          return { user: u, count: rows.length, total };
+        })
+        .filter(item => item.total > 0 || String(item.user.id) === String(state.statementEmployeeFilter));
+
       const cExpenses = state.statementEmployeeFilter !== "ALL"
         ? dateFilteredClientExpenses.filter(e => String(e.employee_id) === String(state.statementEmployeeFilter))
         : dateFilteredClientExpenses;
@@ -2300,8 +2308,12 @@
       const openExpensesTotal = openExpenses.reduce((s, x) => s + (Number(x.amount) || 0), 0);
       const settledExpensesTotal = settledExpensesList.reduce((s, x) => s + (Number(x.amount) || 0), 0);
 
+      const allDateFilteredOpenTotal = dateFilteredClientExpenses
+        .filter(e => !e.is_settled)
+        .reduce((s, x) => s + (Number(x.amount) || 0), 0);
+
       const officeFees = Number(client.office_fees) || 0;
-      const grandTotal = officeFees + openExpensesTotal;
+      const grandTotal = officeFees + allDateFilteredOpenTotal;
       const paidAmount = Number(client.paid_amount) || 0;
       const remainingAmount = grandTotal - paidAmount;
 
@@ -2358,6 +2370,48 @@
               <button onclick="window.print()" class="px-4 py-2 rounded-lg bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 transition">
                 Print / Save PDF
               </button>
+            </div>
+          </div>
+
+          <div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3 screen-only-control no-print">
+            <div class="flex items-center justify-between flex-wrap gap-2">
+              <h3 class="text-xs font-bold uppercase tracking-wide text-slate-600">
+                Spending per Employee on ${client.company_name} (${periodText})
+              </h3>
+              <button
+                type="button"
+                data-emp-filter="ALL"
+                class="emp-summary-card text-xs font-bold px-3 py-1 rounded-lg border transition cursor-pointer ${
+                  state.statementEmployeeFilter === "ALL"
+                    ? "bg-slate-900 text-white border-slate-900"
+                    : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+                }"
+              >
+                All Employees (${dateFilteredClientExpenses.reduce((s, x) => s + (Number(x.amount) || 0), 0).toLocaleString()} EGP)
+              </button>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              ${employeeBreakdown.map(item => {
+                const active = String(state.statementEmployeeFilter) === String(item.user.id);
+                return `
+                  <button
+                    type="button"
+                    data-emp-filter="${item.user.id}"
+                    class="emp-summary-card text-left rounded-xl border p-3.5 transition cursor-pointer ${
+                      active
+                        ? "bg-indigo-50 border-indigo-400 ring-2 ring-indigo-600"
+                        : "bg-slate-50 border-slate-200 hover:bg-white"
+                    }"
+                  >
+                    <p class="text-xs font-bold text-slate-800 truncate">${item.user.full_name}</p>
+                    <p class="text-lg font-bold text-slate-900 mt-1">${item.total.toLocaleString()} EGP</p>
+                    <p class="text-[11px] text-slate-500 mt-0.5">${item.count} expense item(s)</p>
+                  </button>
+                `;
+              }).join("")}
+              ${employeeBreakdown.length === 0 ? `
+                <p class="col-span-full text-xs text-slate-400 py-2">No employee expenses recorded for this client in the selected period.</p>
+              ` : ""}
             </div>
           </div>
 
@@ -3185,6 +3239,13 @@
           render();
         });
       }
+
+      document.querySelectorAll(".emp-summary-card").forEach(btn => {
+        btn.addEventListener("click", () => {
+          state.statementEmployeeFilter = btn.dataset.empFilter || "ALL";
+          render();
+        });
+      });
 
       const statementDateFromInput = document.getElementById("statementDateFromInput");
       if (statementDateFromInput) {
