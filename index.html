@@ -72,6 +72,27 @@
       taskStageFilter: "ALL",
       selectedArchiveClientId: "",
       selectedStatementClientId: "",
+      editingClientId: null,
+      editClientForm: {
+        client_code: "",
+        company_name: "",
+        legal_entity: "",
+        tax_number: "",
+        tax_office: "",
+        phone: "",
+        office_fees: 0,
+        paid_amount: 0,
+        notes: ""
+      },
+      editingUserId: null,
+      editUserForm: {
+        full_name: "",
+        username: "",
+        password: "",
+        email: "",
+        role: "Staff",
+        can_view_full_statement: false
+      },
       newUser: {
         full_name: "",
         username: "",
@@ -92,7 +113,7 @@
         notes: ""
       },
       newDoc: { client_id: "", doc_title: "", doc_category: "Tax & Legal", file_url: "" },
-      newTask: { client_id: "", assigned_to: "", title: "", details: "", stage: "Not Started", due_date: "" },
+      newTask: { client_id: "", assigned_to: "", title: "", details: "", drive_url: "", stage: "Not Started", due_date: "" },
       newExpense: { client_id: "", employee_id: "", expense_type: "Transportation", amount: "", description: "", expense_date: new Date().toISOString().slice(0, 10) },
       newCustody: { employee_id: "", amount: "", custody_type: "Custody", notes: "", custody_date: new Date().toISOString().slice(0, 10) },
       newStatementItem: { client_id: "", requirement_title: "", amount: "", completed_by: "", status: "Completed", item_date: new Date().toISOString().slice(0, 10) }
@@ -411,6 +432,72 @@
       await loadAllData();
     }
 
+    function startEditUser(userId) {
+      const u = state.users.find(x => String(x.id) === String(userId));
+      if (!u) return;
+      state.editingUserId = u.id;
+      state.editUserForm = {
+        full_name: u.full_name || "",
+        username: u.username || "",
+        password: u.password || "",
+        email: u.email || "",
+        role: u.role || "Staff",
+        can_view_full_statement: Boolean(u.can_view_full_statement)
+      };
+      render();
+    }
+
+    async function handleSaveEditUser(e) {
+      e.preventDefault();
+      if (!isFullAccess() || !state.editingUserId) return;
+      const f = state.editUserForm;
+      if (!f.full_name.trim() || !f.username.trim() || !f.password.trim()) {
+        return showNotice("Full name, username, and password are required.", "error");
+      }
+      const cleanUsername = f.username.trim().toLowerCase();
+      const duplicate = state.users.some(u => String(u.id) !== String(state.editingUserId) && (u.username || "").trim().toLowerCase() === cleanUsername);
+      if (duplicate) {
+        return showNotice("Username is already used by another user.", "error");
+      }
+
+      const stmtAllowed = f.role === "Full Access" || f.role === "Reviewer" ? true : Boolean(f.can_view_full_statement);
+      const { error } = await db.from("profiles").update({
+        full_name: f.full_name.trim(),
+        username: cleanUsername,
+        password: f.password.trim(),
+        email: (f.email || "").trim(),
+        role: f.role,
+        can_view_full_statement: stmtAllowed
+      }).eq("id", state.editingUserId);
+
+      if (error) return showNotice(error.message, "error");
+      if (state.currentUser && String(state.currentUser.id) === String(state.editingUserId)) {
+        state.currentUser = { ...state.currentUser, full_name: f.full_name.trim(), username: cleanUsername, role: f.role, can_view_full_statement: stmtAllowed };
+      }
+      state.editingUserId = null;
+      showNotice("User credentials and permissions updated.");
+      await loadAllData();
+    }
+
+    async function handleDeleteUser(userId) {
+      if (!isFullAccess()) return;
+      const u = state.users.find(x => String(x.id) === String(userId));
+      if (!u) return;
+      if (isAdelUser(u)) {
+        return showNotice("Cannot delete the main Full Access owner account.", "error");
+      }
+      const ok = confirm(`Delete user "${u.full_name}" (${u.username})?`);
+      if (!ok) return;
+
+      const { error } = await db.from("profiles").delete().eq("id", userId);
+      if (error) return showNotice(error.message, "error");
+      if (String(state.selectedEmployeeStatementId) === String(userId)) {
+        state.selectedEmployeeStatementId = "";
+      }
+      showNotice("User deleted.");
+      await loadAllData();
+    }
+
     async function handleToggleUserStatementPerm(user) {
       if (!isFullAccess()) return;
       const nextVal = !user.can_view_full_statement;
@@ -435,6 +522,7 @@
         tax_office: c.tax_office.trim(),
         phone: c.phone.trim(),
         office_fees: Number(c.office_fees) || 0,
+        paid_amount: Number(c.paid_amount) || 0,
         notes: c.notes.trim()
       }]).select();
       if (error) return showNotice(error.message, "error");
@@ -454,6 +542,65 @@
         state.selectedStatementClientId = data[0].id;
       }
       showNotice("Client registered in archive.");
+      await loadAllData();
+    }
+
+    function startEditClient(clientId) {
+      const c = getClientById(clientId);
+      if (!c) return;
+      state.editingClientId = c.id;
+      state.editClientForm = {
+        client_code: c.client_code || "",
+        company_name: c.company_name || "",
+        legal_entity: c.legal_entity || "",
+        tax_number: c.tax_number || "",
+        tax_office: c.tax_office || "",
+        phone: c.phone || "",
+        office_fees: Number(c.office_fees) || 0,
+        paid_amount: Number(c.paid_amount) || 0,
+        notes: c.notes || ""
+      };
+      render();
+    }
+
+    async function handleSaveEditClient(e) {
+      e.preventDefault();
+      if (!isFullAccess() || !state.editingClientId) return;
+      const f = state.editClientForm;
+      if (!f.client_code.trim() || !f.company_name.trim()) {
+        return showNotice("Client code and company name are required.", "error");
+      }
+      const { error } = await db.from("clients").update({
+        client_code: f.client_code.trim().toUpperCase(),
+        company_name: f.company_name.trim(),
+        legal_entity: (f.legal_entity || "").trim(),
+        tax_number: (f.tax_number || "").trim(),
+        tax_office: (f.tax_office || "").trim(),
+        phone: (f.phone || "").trim(),
+        office_fees: Number(f.office_fees) || 0,
+        paid_amount: Number(f.paid_amount) || 0,
+        notes: (f.notes || "").trim()
+      }).eq("id", state.editingClientId);
+
+      if (error) return showNotice(error.message, "error");
+      state.editingClientId = null;
+      showNotice("Client details updated.");
+      await loadAllData();
+    }
+
+    async function handleDeleteClient(clientId) {
+      if (!isFullAccess()) return showNotice("Only Full Access can delete clients.", "error");
+      const c = getClientById(clientId);
+      if (!c) return;
+      const ok = confirm(`Delete client "${c.client_code} - ${c.company_name}"? This will remove the client from the archive.`);
+      if (!ok) return;
+
+      const { error } = await db.from("clients").delete().eq("id", clientId);
+      if (error) return showNotice(error.message, "error");
+      if (String(state.selectedArchiveClientId) === String(clientId)) state.selectedArchiveClientId = "";
+      if (String(state.selectedStatementClientId) === String(clientId)) state.selectedStatementClientId = "";
+      if (String(state.editingClientId) === String(clientId)) state.editingClientId = null;
+      showNotice("Client deleted from archive.");
       await loadAllData();
     }
 
@@ -560,7 +707,7 @@
       e.preventDefault();
       const d = state.newDoc;
       if (!d.client_id || !d.doc_title.trim() || !d.file_url.trim()) {
-        return showNotice("Please select a client, document title, and file URL.", "error");
+        return showNotice("Please select a client, document title, and Google Drive link.", "error");
       }
       const { error } = await db.from("client_documents").insert([{
         client_id: d.client_id,
@@ -571,7 +718,7 @@
       }]);
       if (error) return showNotice(error.message, "error");
       state.newDoc = { client_id: d.client_id, doc_title: "", doc_category: "Tax & Legal", file_url: "" };
-      showNotice("Document archived successfully.");
+      showNotice("Document link archived successfully.");
       await loadAllData();
     }
 
@@ -584,18 +731,38 @@
       if (!t.client_id || !t.assigned_to || !t.title.trim()) {
         return showNotice("Client, assignee, and task title are required.", "error");
       }
+      const driveNote = (t.drive_url || "").trim() ? `\nDrive Link: ${t.drive_url.trim()}` : "";
       const { error } = await db.from("tasks").insert([{
         client_id: t.client_id,
         assigned_to: t.assigned_to,
         created_by: state.currentUser ? state.currentUser.id : null,
         title: t.title.trim(),
-        details: t.details.trim(),
+        details: (t.details || "").trim() + driveNote,
         stage: t.stage,
         due_date: t.due_date || null
       }]);
       if (error) return showNotice(error.message, "error");
-      state.newTask = { client_id: t.client_id, assigned_to: t.assigned_to, title: "", details: "", stage: "Not Started", due_date: "" };
+      state.newTask = { client_id: t.client_id, assigned_to: t.assigned_to, title: "", details: "", drive_url: "", stage: "Not Started", due_date: "" };
       showNotice("Task assigned successfully.");
+      await loadAllData();
+    }
+
+    async function handleAttachTaskDriveLink(taskId) {
+      const task = state.tasks.find(t => t.id === taskId);
+      if (!task) return;
+      const existingMatch = (task.details || "").match(/https?:\/\/\S+/);
+      const link = prompt("Paste Google Drive Link for this Task:", existingMatch ? existingMatch[0] : "");
+      if (link === null) return;
+      const cleanLink = link.trim();
+      const cleanedDetails = (task.details || "").replace(/\n?Drive Link:\s*https?:\/\/\S+/gi, "").trim();
+      const nextDetails = cleanLink ? (cleanedDetails ? `${cleanedDetails}\nDrive Link: ${cleanLink}` : `Drive Link: ${cleanLink}`) : cleanedDetails;
+
+      const { error } = await db.from("tasks").update({
+        details: nextDetails,
+        updated_at: new Date().toISOString()
+      }).eq("id", taskId);
+      if (error) return showNotice(error.message, "error");
+      showNotice("Google Drive link saved on task.");
       await loadAllData();
     }
 
@@ -630,7 +797,7 @@
       const cleanTitle = nextTitle.trim();
       if (!cleanTitle) return showNotice("Task title cannot be empty.", "error");
 
-      const nextDetails = prompt("Edit Steps / Instructions:", task.details || "");
+      const nextDetails = prompt("Edit Steps / Drive Link:", task.details || "");
       if (nextDetails === null) return;
 
       const nextDueDate = prompt("Edit Due Date (YYYY-MM-DD or leave blank):", task.due_date || "");
@@ -994,6 +1161,7 @@
       const clientDocs = activeClient
         ? state.documents.filter(d => String(d.client_id) === String(activeClient.id))
         : [];
+      const isEditingClient = activeClient && String(state.editingClientId) === String(activeClient.id);
 
       return `
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -1024,7 +1192,7 @@
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label class="block text-xs font-semibold text-slate-600 mb-1">Tax Office</label>
-                    <input name="tax_office" value="${state.newClient.tax_office}" placeholder="Nasr City / Maadi" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                    <input name="tax_office" value="${state.newClient.tax_office}" placeholder="Nasr City / Ismailia" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                   </div>
                   <div>
                     <label class="block text-xs font-semibold text-slate-600 mb-1">Office Fees (EGP)</label>
@@ -1082,44 +1250,109 @@
                     <h2 class="text-xl font-bold text-slate-900 mt-2">${activeClient.company_name}</h2>
                     <p class="text-sm text-slate-500">${activeClient.legal_entity || "—"}</p>
                   </div>
-                  ${full ? `
-                    <div class="text-right">
-                      <p class="text-xs text-slate-500">Office Fees</p>
-                      <p class="text-lg font-bold text-slate-900">${Number(activeClient.office_fees || 0).toLocaleString()} EGP</p>
-                    </div>
-                  ` : ""}
+                  <div class="flex items-center gap-2 flex-wrap">
+                    ${full ? `
+                      <button type="button" data-client-id="${activeClient.id}" class="edit-client-btn text-xs font-semibold px-3 py-1.5 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 transition">
+                        Edit Client
+                      </button>
+                      <button type="button" data-client-id="${activeClient.id}" class="delete-client-btn text-xs font-semibold px-3 py-1.5 rounded-lg border border-red-200 text-red-700 hover:bg-red-50 transition">
+                        Delete Client
+                      </button>
+                    ` : ""}
+                    ${full ? `
+                      <div class="text-right ml-2">
+                        <p class="text-xs text-slate-500">Office Fees</p>
+                        <p class="text-lg font-bold text-slate-900">${Number(activeClient.office_fees || 0).toLocaleString()} EGP</p>
+                      </div>
+                    ` : ""}
+                  </div>
                 </div>
 
-                <dl class="grid grid-cols-1 sm:grid-cols-2 gap-4 py-4 text-sm">
-                  <div>
-                    <dt class="text-xs font-semibold text-slate-400 uppercase">Tax / Registration No.</dt>
-                    <dd class="text-slate-800 font-medium mt-0.5">${activeClient.tax_number || "—"}</dd>
-                  </div>
-                  <div>
-                    <dt class="text-xs font-semibold text-slate-400 uppercase">Tax Office</dt>
-                    <dd class="text-slate-800 font-medium mt-0.5">${activeClient.tax_office || "—"}</dd>
-                  </div>
-                  <div>
-                    <dt class="text-xs font-semibold text-slate-400 uppercase">Phone</dt>
-                    <dd class="text-slate-800 font-medium mt-0.5">${activeClient.phone || "—"}</dd>
-                  </div>
-                  <div>
-                    <dt class="text-xs font-semibold text-slate-400 uppercase">Notes</dt>
-                    <dd class="text-slate-800 font-medium mt-0.5">${activeClient.notes || "—"}</dd>
-                  </div>
-                </dl>
+                ${isEditingClient ? `
+                  <form id="editClientForm" class="mt-4 p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                    <h3 class="text-sm font-bold text-slate-900">Edit Client Information</h3>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">Client Code *</label>
+                        <input name="client_code" value="${state.editClientForm.client_code}" class="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm bg-white" required />
+                      </div>
+                      <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">Company Name *</label>
+                        <input name="company_name" value="${state.editClientForm.company_name}" class="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm bg-white" required />
+                      </div>
+                      <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">Legal Entity</label>
+                        <input name="legal_entity" value="${state.editClientForm.legal_entity}" class="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm bg-white" />
+                      </div>
+                      <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">Tax Number</label>
+                        <input name="tax_number" value="${state.editClientForm.tax_number}" class="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm bg-white" />
+                      </div>
+                      <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">Tax Office</label>
+                        <input name="tax_office" value="${state.editClientForm.tax_office}" class="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm bg-white" />
+                      </div>
+                      <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">Phone</label>
+                        <input name="phone" value="${state.editClientForm.phone}" class="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm bg-white" />
+                      </div>
+                      <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">Office Fees (EGP)</label>
+                        <input name="office_fees" type="number" step="0.01" value="${state.editClientForm.office_fees}" class="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm bg-white" />
+                      </div>
+                      <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">Paid Amount (EGP)</label>
+                        <input name="paid_amount" type="number" step="0.01" value="${state.editClientForm.paid_amount}" class="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm bg-white" />
+                      </div>
+                    </div>
+                    <div>
+                      <label class="block text-xs font-semibold text-slate-600 mb-1">Notes</label>
+                      <textarea name="notes" rows="2" class="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm bg-white">${state.editClientForm.notes}</textarea>
+                    </div>
+                    <div class="flex items-center gap-2">
+                      <button type="submit" class="px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800">
+                        Save Changes
+                      </button>
+                      <button type="button" id="cancelEditClientBtn" class="px-4 py-2 rounded-lg border border-slate-300 text-slate-700 text-xs font-semibold hover:bg-white">
+                        Cancel
+                      </button>
+                    </div>
+                  </form>
+                ` : `
+                  <dl class="grid grid-cols-1 sm:grid-cols-2 gap-4 py-4 text-sm">
+                    <div>
+                      <dt class="text-xs font-semibold text-slate-400 uppercase">Tax / Registration No.</dt>
+                      <dd class="text-slate-800 font-medium mt-0.5">${activeClient.tax_number || "—"}</dd>
+                    </div>
+                    <div>
+                      <dt class="text-xs font-semibold text-slate-400 uppercase">Tax Office</dt>
+                      <dd class="text-slate-800 font-medium mt-0.5">${activeClient.tax_office || "—"}</dd>
+                    </div>
+                    <div>
+                      <dt class="text-xs font-semibold text-slate-400 uppercase">Phone</dt>
+                      <dd class="text-slate-800 font-medium mt-0.5">${activeClient.phone || "—"}</dd>
+                    </div>
+                    <div>
+                      <dt class="text-xs font-semibold text-slate-400 uppercase">Notes</dt>
+                      <dd class="text-slate-800 font-medium mt-0.5">${activeClient.notes || "—"}</dd>
+                    </div>
+                  </dl>
+                `}
               </div>
 
               <div class="bg-white rounded-xl border border-slate-200 p-6 shadow-sm space-y-5">
-                <h3 class="text-base font-bold text-slate-900">Archived Documents (${clientDocs.length})</h3>
+                <div class="flex items-center justify-between flex-wrap gap-2">
+                  <h3 class="text-base font-bold text-slate-900">Archived Documents — Google Drive Links (${clientDocs.length})</h3>
+                  <span class="text-xs text-slate-500">Accessible from any device anywhere</span>
+                </div>
 
                 <form id="addDocForm" class="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-slate-50 p-4 rounded-xl border border-slate-200">
                   <input type="hidden" name="client_id" value="${activeClient.id}" />
-                  <input name="doc_title" value="${state.newDoc.doc_title}" placeholder="Document title (e.g., Tax Card)" class="rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white" required />
-                  <input name="doc_category" value="${state.newDoc.doc_category}" placeholder="Category" class="rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white" />
-                  <input name="file_url" value="${state.newDoc.file_url}" placeholder="Document link (Drive / URL)" class="rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white" required />
+                  <input name="doc_title" value="${state.newDoc.doc_title}" placeholder="Document title (e.g., Tax Card / VAT)" class="rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white" required />
+                  <input name="doc_category" value="${state.newDoc.doc_category}" placeholder="Category (Tax, VAT, Commercial)" class="rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white" />
+                  <input name="file_url" value="${state.newDoc.file_url}" placeholder="Paste Google Drive PDF link..." class="rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white" required />
                   <button type="submit" class="sm:col-span-3 py-2 rounded-lg bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 transition">
-                    Add Document to Archive
+                    Add Drive Document to Archive
                   </button>
                 </form>
 
@@ -1131,7 +1364,7 @@
                         <p class="text-xs text-slate-500">${doc.doc_category || "General"} • Uploaded by ${getUserName(doc.uploaded_by)}</p>
                       </div>
                       <a href="${doc.file_url}" target="_blank" rel="noopener noreferrer" class="text-xs font-semibold px-3 py-1.5 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50">
-                        Open File
+                        Open in Drive
                       </a>
                     </div>
                   `).join("")}
@@ -1203,6 +1436,10 @@
                   <input name="due_date" type="date" value="${state.newTask.due_date}" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                 </div>
                 <div>
+                  <label class="block text-xs font-semibold text-slate-600 mb-1">Google Drive Link (Optional)</label>
+                  <input name="drive_url" value="${state.newTask.drive_url}" placeholder="https://drive.google.com/..." class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                </div>
+                <div>
                   <label class="block text-xs font-semibold text-slate-600 mb-1">Steps / Instructions</label>
                   <textarea name="details" rows="3" placeholder="Step-by-step instructions for the employee..." class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">${state.newTask.details}</textarea>
                 </div>
@@ -1240,7 +1477,10 @@
               </div>
 
               <div class="space-y-3">
-                ${list.map(t => `
+                ${list.map(t => {
+                  const urlMatch = (t.details || "").match(/https?:\/\/\S+/);
+                  const driveLink = urlMatch ? urlMatch[0] : "";
+                  return `
                   <div class="p-4 rounded-xl border border-slate-200 space-y-3">
                     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                       <div class="space-y-1">
@@ -1249,18 +1489,30 @@
                           <span class="text-xs font-semibold px-2.5 py-0.5 rounded-full border ${stageBadgeClass(t.stage)}">${t.stage}</span>
                         </div>
                         <h3 class="text-sm font-bold text-slate-900">${t.title}</h3>
-                        ${t.details ? `<p class="text-xs text-slate-600">${t.details}</p>` : ""}
+                        ${t.details ? `<p class="text-xs text-slate-600 whitespace-pre-line">${t.details}</p>` : ""}
+                        ${driveLink ? `
+                          <div class="pt-1">
+                            <a href="${driveLink}" target="_blank" rel="noopener noreferrer" class="inline-block text-xs font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2.5 py-1 rounded-lg hover:bg-indigo-100">
+                              Open Google Drive File
+                            </a>
+                          </div>
+                        ` : ""}
                         <p class="text-xs text-slate-400">
                           Assignee: <strong class="text-slate-600">${getUserName(t.assigned_to)}</strong>
                           ${t.due_date ? ` • Due: ${t.due_date}` : ""}
                         </p>
                       </div>
 
-                      <div class="shrink-0">
-                        <label class="block text-[11px] font-semibold text-slate-500 mb-1">Update Stage</label>
-                        <select data-task-id="${t.id}" class="task-stage-select rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold bg-white cursor-pointer">
-                          ${TASK_STAGES.map(st => `<option value="${st}" ${t.stage === st ? "selected" : ""}>${st}</option>`).join("")}
-                        </select>
+                      <div class="shrink-0 space-y-2">
+                        <div>
+                          <label class="block text-[11px] font-semibold text-slate-500 mb-1">Update Stage</label>
+                          <select data-task-id="${t.id}" class="task-stage-select rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold bg-white cursor-pointer">
+                            ${TASK_STAGES.map(st => `<option value="${st}" ${t.stage === st ? "selected" : ""}>${st}</option>`).join("")}
+                          </select>
+                        </div>
+                        <button type="button" data-task-id="${t.id}" class="attach-drive-btn w-full text-xs font-semibold px-2.5 py-1.5 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 transition">
+                          ${driveLink ? "Update Drive Link" : "Attach Drive Link"}
+                        </button>
                       </div>
                     </div>
 
@@ -1282,7 +1534,7 @@
                       </div>
                     ` : ""}
                   </div>
-                `).join("")}
+                `}).join("")}
                 ${list.length === 0 ? `<p class="py-8 text-center text-sm text-slate-400">No tasks in this selection.</p>` : ""}
               </div>
             </div>
@@ -1916,42 +2168,90 @@
         `;
       }
 
+      const editingUser = state.editingUserId
+        ? state.users.find(u => String(u.id) === String(state.editingUserId))
+        : null;
+
       return `
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <form id="addUserForm" class="lg:col-span-4 bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3.5 h-fit">
-            <h2 class="text-base font-bold text-slate-900">Add Staff User</h2>
-            <div>
-              <label class="block text-xs font-semibold text-slate-600 mb-1">Full Name *</label>
-              <input name="full_name" value="${state.newUser.full_name}" placeholder="Employee Name" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" required />
-            </div>
-            <div>
-              <label class="block text-xs font-semibold text-slate-600 mb-1">Username *</label>
-              <input name="username" type="text" value="${state.newUser.username}" placeholder="e.g., ahmed.staff" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" required />
-            </div>
-            <div>
-              <label class="block text-xs font-semibold text-slate-600 mb-1">Password *</label>
-              <input name="password" type="text" value="${state.newUser.password}" placeholder="Set password" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" required />
-            </div>
-            <div>
-              <label class="block text-xs font-semibold text-slate-600 mb-1">Email (Optional)</label>
-              <input name="email" type="email" value="${state.newUser.email}" placeholder="name@eladl-office.com" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-            </div>
-            <div>
-              <label class="block text-xs font-semibold text-slate-600 mb-1">Access Level</label>
-              <select name="role" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
-                <option value="Staff">Staff</option>
-                <option value="Reviewer">Reviewer</option>
-                <option value="Full Access">Full Access</option>
-              </select>
-            </div>
-            <label class="flex items-center gap-2 text-xs text-slate-700 pt-1">
-              <input name="can_view_full_statement" type="checkbox" class="rounded border-slate-300" />
-              Allow viewing full client statements
-            </label>
-            <button type="submit" class="w-full py-2.5 rounded-lg bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 transition">
-              Create User
-            </button>
-          </form>
+          <div class="lg:col-span-4 space-y-6 h-fit">
+            ${editingUser ? `
+              <form id="editUserForm" class="bg-white rounded-xl border border-indigo-200 p-5 shadow-sm space-y-3.5">
+                <h2 class="text-base font-bold text-slate-900">Edit User: ${editingUser.full_name}</h2>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-600 mb-1">Full Name *</label>
+                  <input name="full_name" value="${state.editUserForm.full_name}" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" required />
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-600 mb-1">Username *</label>
+                  <input name="username" type="text" value="${state.editUserForm.username}" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" required />
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-600 mb-1">Password *</label>
+                  <input name="password" type="text" value="${state.editUserForm.password}" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" required />
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-600 mb-1">Email</label>
+                  <input name="email" type="email" value="${state.editUserForm.email}" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-600 mb-1">Access Level</label>
+                  <select name="role" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
+                    <option value="Staff" ${state.editUserForm.role === "Staff" ? "selected" : ""}>Staff</option>
+                    <option value="Reviewer" ${state.editUserForm.role === "Reviewer" ? "selected" : ""}>Reviewer</option>
+                    <option value="Full Access" ${state.editUserForm.role === "Full Access" ? "selected" : ""}>Full Access</option>
+                  </select>
+                </div>
+                <label class="flex items-center gap-2 text-xs text-slate-700 pt-1">
+                  <input name="can_view_full_statement" type="checkbox" ${state.editUserForm.can_view_full_statement ? "checked" : ""} class="rounded border-slate-300" />
+                  Allow viewing full client statements
+                </label>
+                <div class="flex items-center gap-2">
+                  <button type="submit" class="flex-1 py-2.5 rounded-lg bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 transition">
+                    Save User
+                  </button>
+                  <button type="button" id="cancelEditUserBtn" class="px-4 py-2.5 rounded-lg border border-slate-300 text-slate-700 text-sm font-semibold hover:bg-slate-50">
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            ` : `
+              <form id="addUserForm" class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3.5">
+                <h2 class="text-base font-bold text-slate-900">Add Staff User</h2>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-600 mb-1">Full Name *</label>
+                  <input name="full_name" value="${state.newUser.full_name}" placeholder="Employee Name" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" required />
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-600 mb-1">Username *</label>
+                  <input name="username" type="text" value="${state.newUser.username}" placeholder="e.g., ahmed.staff" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" required />
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-600 mb-1">Password *</label>
+                  <input name="password" type="text" value="${state.newUser.password}" placeholder="Set password" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" required />
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-600 mb-1">Email (Optional)</label>
+                  <input name="email" type="email" value="${state.newUser.email}" placeholder="name@eladl-office.com" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-600 mb-1">Access Level</label>
+                  <select name="role" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
+                    <option value="Staff">Staff</option>
+                    <option value="Reviewer">Reviewer</option>
+                    <option value="Full Access">Full Access</option>
+                  </select>
+                </div>
+                <label class="flex items-center gap-2 text-xs text-slate-700 pt-1">
+                  <input name="can_view_full_statement" type="checkbox" class="rounded border-slate-300" />
+                  Allow viewing full client statements
+                </label>
+                <button type="submit" class="w-full py-2.5 rounded-lg bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 transition">
+                  Create User
+                </button>
+              </form>
+            `}
+          </div>
 
           <div class="lg:col-span-8 bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
             <h2 class="text-base font-bold text-slate-900 mb-4">Users & Permissions (${state.users.length})</h2>
@@ -1961,6 +2261,7 @@
                   <tr class="border-b border-slate-200 text-xs font-semibold text-slate-500 uppercase">
                     <th class="py-2.5 pr-3">Name</th>
                     <th class="py-2.5 pr-3">Username</th>
+                    <th class="py-2.5 pr-3">Password</th>
                     <th class="py-2.5 pr-3">Role</th>
                     <th class="py-2.5 pr-3">Full Statement</th>
                     <th class="py-2.5 text-right">Action</th>
@@ -1976,6 +2277,7 @@
                           <p class="text-xs text-slate-400">${u.email || ""}</p>
                         </td>
                         <td class="py-3 pr-3 text-xs font-mono text-slate-700">${u.username || "—"}</td>
+                        <td class="py-3 pr-3 text-xs font-mono text-slate-600">${u.password || "—"}</td>
                         <td class="py-3 pr-3">
                           <span class="text-xs font-semibold px-2.5 py-1 rounded-full ${isAdel ? "bg-indigo-50 text-indigo-700" : "bg-slate-100 text-slate-700"}">${u.role}</span>
                         </td>
@@ -1983,11 +2285,19 @@
                           ${isAdel || u.can_view_full_statement ? "Allowed" : "Restricted"}
                         </td>
                         <td class="py-3 text-right">
-                          ${isAdel ? `<span class="text-xs text-slate-400">Owner</span>` : `
-                            <button data-user-id="${u.id}" class="toggle-stmt-btn text-xs font-semibold px-3 py-1 rounded border border-slate-300 hover:bg-slate-50">
-                              ${u.can_view_full_statement ? "Revoke Statement" : "Allow Statement"}
+                          <div class="inline-flex items-center gap-1.5 flex-wrap justify-end">
+                            <button type="button" data-user-id="${u.id}" class="edit-user-btn text-xs font-semibold px-2.5 py-1 rounded border border-slate-300 text-slate-700 hover:bg-slate-50">
+                              Edit
                             </button>
-                          `}
+                            ${!isAdel ? `
+                              <button type="button" data-user-id="${u.id}" class="toggle-stmt-btn text-xs font-semibold px-2.5 py-1 rounded border border-slate-300 hover:bg-slate-50">
+                                ${u.can_view_full_statement ? "Revoke Statement" : "Allow Statement"}
+                              </button>
+                              <button type="button" data-user-id="${u.id}" class="delete-user-btn text-xs font-semibold px-2.5 py-1 rounded border border-red-200 text-red-700 hover:bg-red-50">
+                                Delete
+                              </button>
+                            ` : `<span class="text-xs text-slate-400 px-1">Owner</span>`}
+                          </div>
                         </td>
                       </tr>
                     `;
@@ -2129,6 +2439,7 @@
       document.querySelectorAll(".select-client-btn").forEach(btn => {
         btn.addEventListener("click", () => {
           state.selectedArchiveClientId = btn.dataset.clientId;
+          state.editingClientId = null;
           render();
         });
       });
@@ -2141,6 +2452,31 @@
           handleAddClient(e);
         });
       }
+
+      document.querySelectorAll(".edit-client-btn").forEach(btn => {
+        btn.addEventListener("click", () => startEditClient(btn.dataset.clientId));
+      });
+
+      const cancelEditClientBtn = document.getElementById("cancelEditClientBtn");
+      if (cancelEditClientBtn) {
+        cancelEditClientBtn.addEventListener("click", () => {
+          state.editingClientId = null;
+          render();
+        });
+      }
+
+      const editClientForm = document.getElementById("editClientForm");
+      if (editClientForm) {
+        editClientForm.addEventListener("submit", (e) => {
+          const fd = new FormData(editClientForm);
+          state.editClientForm = Object.fromEntries(fd.entries());
+          handleSaveEditClient(e);
+        });
+      }
+
+      document.querySelectorAll(".delete-client-btn").forEach(btn => {
+        btn.addEventListener("click", () => handleDeleteClient(btn.dataset.clientId));
+      });
 
       const addDocForm = document.getElementById("addDocForm");
       if (addDocForm) {
@@ -2159,6 +2495,10 @@
           handleAddTask(e);
         });
       }
+
+      document.querySelectorAll(".attach-drive-btn").forEach(btn => {
+        btn.addEventListener("click", () => handleAttachTaskDriveLink(btn.dataset.taskId));
+      });
 
       const taskEmployeeFilterSelect = document.getElementById("taskEmployeeFilterSelect");
       if (taskEmployeeFilterSelect) {
@@ -2381,6 +2721,38 @@
           handleAddUser(e);
         });
       }
+
+      document.querySelectorAll(".edit-user-btn").forEach(btn => {
+        btn.addEventListener("click", () => startEditUser(btn.dataset.userId));
+      });
+
+      const cancelEditUserBtn = document.getElementById("cancelEditUserBtn");
+      if (cancelEditUserBtn) {
+        cancelEditUserBtn.addEventListener("click", () => {
+          state.editingUserId = null;
+          render();
+        });
+      }
+
+      const editUserForm = document.getElementById("editUserForm");
+      if (editUserForm) {
+        editUserForm.addEventListener("submit", (e) => {
+          const fd = new FormData(editUserForm);
+          state.editUserForm = {
+            full_name: fd.get("full_name"),
+            username: fd.get("username"),
+            password: fd.get("password"),
+            email: fd.get("email"),
+            role: fd.get("role"),
+            can_view_full_statement: fd.get("can_view_full_statement") === "on"
+          };
+          handleSaveEditUser(e);
+        });
+      }
+
+      document.querySelectorAll(".delete-user-btn").forEach(btn => {
+        btn.addEventListener("click", () => handleDeleteUser(btn.dataset.userId));
+      });
 
       document.querySelectorAll(".toggle-stmt-btn").forEach(btn => {
         btn.addEventListener("click", () => {
