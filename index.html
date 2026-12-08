@@ -58,10 +58,16 @@
       documents: [],
       tasks: [],
       expenses: [],
+      custodyEntries: [],
       statementItems: [],
       archiveSearchCode: "",
       statementSearchQuery: "",
       expenseClientSearch: "",
+      expenseDateFrom: "",
+      expenseDateTo: "",
+      statementDateFrom: "",
+      statementDateTo: "",
+      selectedEmployeeStatementId: "",
       taskEmployeeFilter: "ALL",
       taskStageFilter: "ALL",
       selectedArchiveClientId: "",
@@ -88,6 +94,7 @@
       newDoc: { client_id: "", doc_title: "", doc_category: "Tax & Legal", file_url: "" },
       newTask: { client_id: "", assigned_to: "", title: "", details: "", stage: "Not Started", due_date: "" },
       newExpense: { client_id: "", expense_type: "Transportation", amount: "", description: "", expense_date: new Date().toISOString().slice(0, 10) },
+      newCustody: { employee_id: "", amount: "", custody_type: "Custody", notes: "", custody_date: new Date().toISOString().slice(0, 10) },
       newStatementItem: { client_id: "", requirement_title: "", amount: "", completed_by: "", status: "Completed", item_date: new Date().toISOString().slice(0, 10) }
     };
 
@@ -97,7 +104,7 @@
       setTimeout(() => {
         state.notice = null;
         render();
-      }, 4000);
+      }, 4500);
     }
 
     function isFullAccess() {
@@ -108,6 +115,15 @@
     function canViewStatement() {
       if (!state.currentUser) return false;
       return isFullAccess() || Boolean(state.currentUser.can_view_full_statement);
+    }
+
+    function isWithinDateRange(dateStr, fromStr, toStr) {
+      if (!fromStr && !toStr) return true;
+      if (!dateStr) return false;
+      const d = String(dateStr).slice(0, 10);
+      if (fromStr && d < fromStr) return false;
+      if (toStr && d > toStr) return false;
+      return true;
     }
 
     async function seedDefaultAdelIfEmpty() {
@@ -166,12 +182,13 @@
       render();
       try {
         await seedDefaultAdelIfEmpty();
-        const [clientsRes, docsRes, tasksRes, expRes, stmtRes] = await Promise.all([
+        const [clientsRes, docsRes, tasksRes, expRes, stmtRes, custodyRes] = await Promise.all([
           db.from("clients").select("*").order("created_at", { ascending: false }),
           db.from("client_documents").select("*").order("uploaded_at", { ascending: false }),
           db.from("tasks").select("*").order("created_at", { ascending: false }),
           db.from("client_expenses").select("*").order("expense_date", { ascending: false }),
-          db.from("client_statement_items").select("*").order("item_date", { ascending: false })
+          db.from("client_statement_items").select("*").order("item_date", { ascending: false }),
+          db.from("employee_custody").select("*").order("custody_date", { ascending: false })
         ]);
 
         state.clients = clientsRes.data || [];
@@ -179,6 +196,7 @@
         state.tasks = tasksRes.data || [];
         state.expenses = expRes.data || [];
         state.statementItems = stmtRes.data || [];
+        state.custodyEntries = custodyRes.error ? [] : (custodyRes.data || []);
 
         if (!state.selectedArchiveClientId && state.clients.length > 0) {
           state.selectedArchiveClientId = state.clients[0].id;
@@ -204,12 +222,25 @@
         if (!state.newStatementItem.completed_by && state.currentUser) {
           state.newStatementItem.completed_by = state.currentUser.id;
         }
+        if (!state.selectedEmployeeStatementId) {
+          const firstStaff = state.users.find(u => !isAdelUser(u)) || state.users[0];
+          if (firstStaff) state.selectedEmployeeStatementId = firstStaff.id;
+        }
+        if (!state.newCustody.employee_id) {
+          const firstStaff = state.users.find(u => !isAdelUser(u)) || state.users[0];
+          if (firstStaff) state.newCustody.employee_id = firstStaff.id;
+        }
       } catch (err) {
         showNotice("Connection error: " + err.message, "error");
       } finally {
         state.loading = false;
         render();
       }
+    }
+
+    function isAdelUser(u) {
+      if (!u) return false;
+      return u.role === "Full Access" || (u.full_name || "").toLowerCase().includes("adel");
     }
 
     function handleLoginSubmit(e) {
@@ -253,12 +284,12 @@
     }
 
     function getUserName(id) {
-      const u = state.users.find(x => x.id === id);
+      const u = state.users.find(x => String(x.id) === String(id));
       return u ? u.full_name : "Unassigned";
     }
 
     function getClientById(id) {
-      return state.clients.find(c => c.id === id) || null;
+      return state.clients.find(c => String(c.id) === String(id)) || null;
     }
 
     function getClientLabel(id) {
@@ -277,20 +308,29 @@
     }
 
     function renderStageCounters(tasksList, scopeLabel, targetTabForFilter = null) {
+      const activeRemainingCount = tasksList.filter(t => t.stage !== "Completed").length;
+      const completedCount = tasksList.filter(t => t.stage === "Completed").length;
+
       return `
         <div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3">
           <div class="flex items-center justify-between flex-wrap gap-2">
-            <h3 class="text-xs font-bold uppercase tracking-wide text-slate-600">
-              Task Stage Breakdown (${scopeLabel})
-            </h3>
+            <div class="flex items-center gap-3 flex-wrap">
+              <h3 class="text-xs font-bold uppercase tracking-wide text-slate-600">
+                Task Stage Breakdown (${scopeLabel})
+              </h3>
+              <span class="text-xs font-bold px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
+                Active Remaining: ${activeRemainingCount}
+              </span>
+              <span class="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                Completed (Archived): ${completedCount}
+              </span>
+            </div>
             <div class="flex items-center gap-2">
               ${state.taskStageFilter !== "ALL" ? `
                 <button type="button" data-stage-filter="ALL" class="stage-filter-card text-xs font-bold px-2.5 py-1 rounded-lg bg-slate-900 text-white hover:bg-slate-800 transition">
-                  Show All Stages (${tasksList.length})
+                  Show Active (${activeRemainingCount})
                 </button>
-              ` : `
-                <span class="text-xs font-semibold text-slate-500">Total: ${tasksList.length}</span>
-              `}
+              ` : ""}
             </div>
           </div>
           <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
@@ -387,6 +427,7 @@
         tax_office: "",
         phone: "",
         office_fees: 0,
+        paid_amount: 0,
         notes: ""
       };
       if (data && data[0]) {
@@ -418,6 +459,76 @@
         );
       }
       showNotice("Paid amount updated.");
+      await loadAllData();
+    }
+
+    async function handleToggleExpenseSettled(expenseId, nextSettled) {
+      if (!isFullAccess()) return showNotice("Only Adel Diab (Full Access) can settle client expenses.", "error");
+      const { error } = await db.from("client_expenses").update({ is_settled: Boolean(nextSettled) }).eq("id", expenseId);
+      if (error) {
+        return showNotice(
+          error.message.includes("is_settled")
+            ? "Please run the SQL script in Supabase first to add is_settled column."
+            : error.message,
+          "error"
+        );
+      }
+      showNotice(nextSettled ? "Expense settled on client & reflected for employee." : "Expense reopened as unsettled.");
+      await loadAllData();
+    }
+
+    async function handleSettleAllClientExpenses(clientId) {
+      if (!isFullAccess()) return showNotice("Only Adel Diab (Full Access) can settle client expenses.", "error");
+      const targetExpenses = state.expenses.filter(e => String(e.client_id) === String(clientId) && !e.is_settled);
+      if (targetExpenses.length === 0) {
+        return showNotice("All expenses for this client are already settled.");
+      }
+      const { error } = await db
+        .from("client_expenses")
+        .update({ is_settled: true })
+        .eq("client_id", clientId);
+      if (error) {
+        return showNotice(
+          error.message.includes("is_settled")
+            ? "Please run the SQL script in Supabase first to add is_settled column."
+            : error.message,
+          "error"
+        );
+      }
+      showNotice(`Settled ${targetExpenses.length} expense(s) for client and updated employees.`);
+      await loadAllData();
+    }
+
+    async function handleAddCustody(e) {
+      e.preventDefault();
+      if (!isFullAccess()) return showNotice("Only Adel Diab (Full Access) can manage employee custody.", "error");
+      const cu = state.newCustody;
+      if (!cu.employee_id || !cu.amount || Number(cu.amount) <= 0) {
+        return showNotice("Please choose an employee and enter a valid amount.", "error");
+      }
+      const { error } = await db.from("employee_custody").insert([{
+        employee_id: cu.employee_id,
+        amount: Number(cu.amount),
+        custody_type: cu.custody_type || "Custody",
+        notes: (cu.notes || "").trim(),
+        custody_date: cu.custody_date || new Date().toISOString().slice(0, 10)
+      }]);
+      if (error) {
+        return showNotice(
+          error.message.includes("employee_custody")
+            ? "Please run the SQL script in Supabase first to create employee_custody table."
+            : error.message,
+          "error"
+        );
+      }
+      state.newCustody = {
+        employee_id: cu.employee_id,
+        amount: "",
+        custody_type: cu.custody_type,
+        notes: "",
+        custody_date: new Date().toISOString().slice(0, 10)
+      };
+      showNotice("Employee custody / balance entry saved.");
       await loadAllData();
     }
 
@@ -538,7 +649,8 @@
         expense_type: ex.expense_type,
         amount: Number(ex.amount),
         description: ex.description.trim(),
-        expense_date: ex.expense_date || new Date().toISOString().slice(0, 10)
+        expense_date: ex.expense_date || new Date().toISOString().slice(0, 10),
+        is_settled: false
       }]);
       if (error) return showNotice(error.message, "error");
       state.newExpense = {
@@ -642,7 +754,8 @@
         { id: "dashboard", label: "Dashboard" },
         { id: "archive", label: "Client Archive" },
         { id: "tasks", label: "Tasks & Stages" },
-        { id: "expenses", label: "Expenses" }
+        { id: "expenses", label: "Expenses" },
+        { id: "employee_statement", label: "Employee Statement" }
       ];
       if (canStmt) {
         tabs.push({ id: "statement", label: "Client Statement" });
@@ -705,14 +818,21 @@
       const full = isFullAccess();
       const visibleTasks = full
         ? state.tasks
-        : state.tasks.filter(t => t.assigned_to === state.currentUser?.id);
+        : state.tasks.filter(t => String(t.assigned_to) === String(state.currentUser?.id));
+
+      const activeRemainingTasks = visibleTasks.filter(t => t.stage !== "Completed");
 
       const filteredPreviewTasks = state.taskStageFilter === "ALL"
-        ? visibleTasks
+        ? activeRemainingTasks
         : visibleTasks.filter(t => t.stage === state.taskStageFilter);
 
       const totalFees = state.clients.reduce((sum, c) => sum + (Number(c.office_fees) || 0), 0);
-      const totalExpenses = state.expenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+      const openClientExpenses = state.expenses
+        .filter(e => !e.is_settled)
+        .reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+
+      const myExpenses = state.expenses.filter(e => String(e.employee_id) === String(state.currentUser?.id));
+      const myOpenExpenses = myExpenses.filter(e => !e.is_settled).reduce((s, x) => s + (Number(x.amount) || 0), 0);
 
       return `
         <div class="space-y-6">
@@ -722,25 +842,22 @@
               <p class="text-2xl font-bold text-slate-900 mt-1">${state.clients.length}</p>
             </div>
             <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
-              <p class="text-xs font-medium text-slate-500 uppercase">${full ? "All Tasks" : "My Assigned Tasks"}</p>
-              <p class="text-2xl font-bold text-slate-900 mt-1">${visibleTasks.length}</p>
+              <p class="text-xs font-medium text-slate-500 uppercase">${full ? "Active Remaining Tasks" : "My Active Tasks"}</p>
+              <p class="text-2xl font-bold text-slate-900 mt-1">${activeRemainingTasks.length}</p>
             </div>
             <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
-              <p class="text-xs font-medium text-slate-500 uppercase">${full ? "Total Office Fees" : "My Recorded Expenses"}</p>
+              <p class="text-xs font-medium text-slate-500 uppercase">${full ? "Total Office Fees" : "My Open Expenses"}</p>
               <p class="text-2xl font-bold text-slate-900 mt-1">
                 ${full
                   ? totalFees.toLocaleString() + " EGP"
-                  : state.expenses
-                      .filter(e => e.employee_id === state.currentUser?.id)
-                      .reduce((s, x) => s + (Number(x.amount) || 0), 0)
-                      .toLocaleString() + " EGP"}
+                  : myOpenExpenses.toLocaleString() + " EGP"}
               </p>
             </div>
             <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
-              <p class="text-xs font-medium text-slate-500 uppercase">${full ? "Total Client Expenses" : "Completed Tasks"}</p>
+              <p class="text-xs font-medium text-slate-500 uppercase">${full ? "Open Client Expenses" : "Completed Tasks"}</p>
               <p class="text-2xl font-bold text-slate-900 mt-1">
                 ${full
-                  ? totalExpenses.toLocaleString() + " EGP"
+                  ? openClientExpenses.toLocaleString() + " EGP"
                   : visibleTasks.filter(t => t.stage === "Completed").length}
               </p>
             </div>
@@ -768,7 +885,7 @@
             <div class="flex items-center justify-between mb-4">
               <h2 class="text-base font-bold text-slate-900">
                 ${state.taskStageFilter === "ALL"
-                  ? (full ? "Recent Tasks & Progress" : "My Tasks & Stages")
+                  ? (full ? "Active Remaining Tasks" : "My Active Tasks")
                   : `${state.taskStageFilter} Tasks (${filteredPreviewTasks.length})`}
               </h2>
               <button data-tab="tasks" class="nav-tab-btn text-xs font-semibold text-indigo-600 hover:underline">
@@ -799,7 +916,7 @@
                     </tr>
                   `).join("")}
                   ${filteredPreviewTasks.length === 0 ? `
-                    <tr><td colspan="4" class="py-6 text-center text-slate-400">No tasks in this stage.</td></tr>
+                    <tr><td colspan="4" class="py-6 text-center text-slate-400">No tasks in this selection.</td></tr>
                   ` : ""}
                 </tbody>
               </table>
@@ -821,7 +938,7 @@
 
       const activeClient = getClientById(state.selectedArchiveClientId) || filteredClients[0] || null;
       const clientDocs = activeClient
-        ? state.documents.filter(d => d.client_id === activeClient.id)
+        ? state.documents.filter(d => String(d.client_id) === String(activeClient.id))
         : [];
 
       return `
@@ -885,7 +1002,7 @@
                   <button
                     data-client-id="${c.id}"
                     class="select-client-btn w-full text-left py-3 px-2.5 rounded-lg transition flex items-center justify-between ${
-                      activeClient && activeClient.id === c.id ? "bg-slate-100 font-semibold" : "hover:bg-slate-50"
+                      activeClient && String(activeClient.id) === String(c.id) ? "bg-slate-100 font-semibold" : "hover:bg-slate-50"
                     }"
                   >
                     <div>
@@ -981,14 +1098,14 @@
       const full = isFullAccess();
       const baseTasks = full
         ? state.tasks
-        : state.tasks.filter(t => t.assigned_to === state.currentUser?.id);
+        : state.tasks.filter(t => String(t.assigned_to) === String(state.currentUser?.id));
 
       const employeeScopedTasks = full && state.taskEmployeeFilter !== "ALL"
         ? baseTasks.filter(t => String(t.assigned_to) === String(state.taskEmployeeFilter))
         : baseTasks;
 
       const list = state.taskStageFilter === "ALL"
-        ? employeeScopedTasks
+        ? employeeScopedTasks.filter(t => t.stage !== "Completed")
         : employeeScopedTasks.filter(t => t.stage === state.taskStageFilter);
 
       const counterScopeLabel = full
@@ -1008,13 +1125,13 @@
                 <div>
                   <label class="block text-xs font-semibold text-slate-600 mb-1">Client *</label>
                   <select name="client_id" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white" required>
-                    ${state.clients.map(c => `<option value="${c.id}" ${state.newTask.client_id === c.id ? "selected" : ""}>${c.client_code} - ${c.company_name}</option>`).join("")}
+                    ${state.clients.map(c => `<option value="${c.id}" ${String(state.newTask.client_id) === String(c.id) ? "selected" : ""}>${c.client_code} - ${c.company_name}</option>`).join("")}
                   </select>
                 </div>
                 <div>
                   <label class="block text-xs font-semibold text-slate-600 mb-1">Assign To Employee *</label>
                   <select name="assigned_to" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white" required>
-                    ${state.users.map(u => `<option value="${u.id}" ${state.newTask.assigned_to === u.id ? "selected" : ""}>${u.full_name} (${u.role})</option>`).join("")}
+                    ${state.users.map(u => `<option value="${u.id}" ${String(state.newTask.assigned_to) === String(u.id) ? "selected" : ""}>${u.full_name} (${u.role})</option>`).join("")}
                   </select>
                 </div>
                 <div>
@@ -1046,7 +1163,7 @@
                 <div class="flex items-center gap-2 flex-wrap">
                   <h2 class="text-base font-bold text-slate-900">
                     ${state.taskStageFilter === "ALL"
-                      ? (full ? "All Dispatched Tasks" : "My Assigned Tasks (Update Stage)")
+                      ? (full ? "Active Remaining Tasks" : "My Active Tasks")
                       : `${state.taskStageFilter} Tasks`}
                   </h2>
                   <span class="text-xs font-bold px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700">
@@ -1097,7 +1214,7 @@
                       <div class="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-100">
                         <select data-task-id="${t.id}" class="reassign-task-select text-xs border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white cursor-pointer">
                           ${state.users.map(u => `
-                            <option value="${u.id}" ${u.id === t.assigned_to ? "selected" : ""}>
+                            <option value="${u.id}" ${String(u.id) === String(t.assigned_to) ? "selected" : ""}>
                               Reassign: ${u.full_name}
                             </option>
                           `).join("")}
@@ -1122,9 +1239,9 @@
 
     function renderExpenses() {
       const full = isFullAccess();
-      const visibleExpenses = full
+      const baseExpenses = full
         ? state.expenses
-        : state.expenses.filter(e => e.employee_id === state.currentUser?.id);
+        : state.expenses.filter(e => String(e.employee_id) === String(state.currentUser?.id));
 
       const eq = state.expenseClientSearch.trim().toLowerCase();
       const matchingExpenseClients = eq
@@ -1137,6 +1254,18 @@
       const selectedExpClientId = matchingExpenseClients.some(c => String(c.id) === String(state.newExpense.client_id))
         ? state.newExpense.client_id
         : (matchingExpenseClients[0]?.id || "");
+
+      const dateFilteredExpenses = baseExpenses.filter(ex =>
+        isWithinDateRange(ex.expense_date, state.expenseDateFrom, state.expenseDateTo)
+      );
+
+      const visibleExpenses = eq
+        ? dateFilteredExpenses.filter(ex => matchingExpenseClients.some(c => String(c.id) === String(ex.client_id)))
+        : dateFilteredExpenses;
+
+      const totalPeriodAmount = visibleExpenses.reduce((s, x) => s + (Number(x.amount) || 0), 0);
+      const openPeriodAmount = visibleExpenses.filter(x => !x.is_settled).reduce((s, x) => s + (Number(x.amount) || 0), 0);
+      const settledPeriodAmount = visibleExpenses.filter(x => x.is_settled).reduce((s, x) => s + (Number(x.amount) || 0), 0);
 
       return `
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -1191,10 +1320,39 @@
             </button>
           </form>
 
-          <div class="lg:col-span-8 bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
-            <h2 class="text-base font-bold text-slate-900 mb-4">
-              ${full ? "All Client Expenses" : "My Submitted Expenses"}
-            </h2>
+          <div class="lg:col-span-8 bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <h2 class="text-base font-bold text-slate-900">
+                ${full ? "All Client Expenses" : "My Submitted Expenses"}
+              </h2>
+              <div class="flex items-center gap-2 flex-wrap">
+                <label class="text-xs font-semibold text-slate-600">From:</label>
+                <input id="expenseDateFromInput" type="date" value="${state.expenseDateFrom}" class="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white" />
+                <label class="text-xs font-semibold text-slate-600">To:</label>
+                <input id="expenseDateToInput" type="date" value="${state.expenseDateTo}" class="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white" />
+                ${(state.expenseDateFrom || state.expenseDateTo) ? `
+                  <button id="clearExpenseDateBtn" type="button" class="text-xs font-semibold px-2.5 py-1.5 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50">
+                    Reset
+                  </button>
+                ` : ""}
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
+              <div>
+                <p class="text-[11px] font-semibold text-slate-500 uppercase">Period Total</p>
+                <p class="text-base font-bold text-slate-900">${totalPeriodAmount.toLocaleString()} EGP</p>
+              </div>
+              <div>
+                <p class="text-[11px] font-semibold text-amber-700 uppercase">Unsettled / Open</p>
+                <p class="text-base font-bold text-amber-900">${openPeriodAmount.toLocaleString()} EGP</p>
+              </div>
+              <div>
+                <p class="text-[11px] font-semibold text-emerald-700 uppercase">Settled</p>
+                <p class="text-base font-bold text-emerald-900">${settledPeriodAmount.toLocaleString()} EGP</p>
+              </div>
+            </div>
+
             <div class="overflow-x-auto">
               <table class="w-full text-left border-collapse">
                 <thead>
@@ -1203,24 +1361,210 @@
                     <th class="py-2.5 pr-3">Client</th>
                     <th class="py-2.5 pr-3">Employee</th>
                     <th class="py-2.5 pr-3">Type</th>
+                    <th class="py-2.5 pr-3">Status</th>
                     <th class="py-2.5 pr-3">Details</th>
                     <th class="py-2.5 text-right">Amount</th>
                   </tr>
                 </thead>
                 <tbody class="divide-y divide-slate-100 text-sm">
                   ${visibleExpenses.map(ex => `
-                    <tr>
+                    <tr class="${ex.is_settled ? "bg-emerald-50/40" : ""}">
                       <td class="py-3 pr-3 text-xs text-slate-500">${ex.expense_date || ""}</td>
                       <td class="py-3 pr-3 font-medium text-slate-800">${getClientLabel(ex.client_id)}</td>
                       <td class="py-3 pr-3 text-slate-600">${getUserName(ex.employee_id)}</td>
                       <td class="py-3 pr-3"><span class="text-xs font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-700">${ex.expense_type}</span></td>
+                      <td class="py-3 pr-3">
+                        <span class="text-[11px] font-bold px-2 py-0.5 rounded-full border ${
+                          ex.is_settled
+                            ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                            : "bg-amber-50 text-amber-700 border-amber-200"
+                        }">
+                          ${ex.is_settled ? "Settled" : "Open"}
+                        </span>
+                      </td>
                       <td class="py-3 pr-3 text-slate-600">${ex.description || "—"}</td>
                       <td class="py-3 text-right font-bold text-slate-900">${Number(ex.amount || 0).toLocaleString()} EGP</td>
                     </tr>
                   `).join("")}
-                  ${visibleExpenses.length === 0 ? `<tr><td colspan="6" class="py-6 text-center text-slate-400">No expenses recorded yet.</td></tr>` : ""}
+                  ${visibleExpenses.length === 0 ? `<tr><td colspan="7" class="py-6 text-center text-slate-400">No expenses recorded for this selection.</td></tr>` : ""}
                 </tbody>
               </table>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderEmployeeStatement() {
+      const full = isFullAccess();
+      const targetUserId = full
+        ? (state.selectedEmployeeStatementId || state.currentUser?.id)
+        : state.currentUser?.id;
+
+      const targetUser = state.users.find(u => String(u.id) === String(targetUserId)) || state.currentUser;
+      const empExpenses = state.expenses.filter(e => String(e.employee_id) === String(targetUser?.id));
+      const empCustody = state.custodyEntries.filter(c => String(c.employee_id) === String(targetUser?.id));
+
+      const totalCustody = empCustody.reduce((s, c) => s + (Number(c.amount) || 0), 0);
+      const totalLoggedExpenses = empExpenses.reduce((s, e) => s + (Number(e.amount) || 0), 0);
+      const settledExpenses = empExpenses.filter(e => e.is_settled).reduce((s, e) => s + (Number(e.amount) || 0), 0);
+      const unsettledExpenses = empExpenses.filter(e => !e.is_settled).reduce((s, e) => s + (Number(e.amount) || 0), 0);
+
+      // Net balance: Custody/Advances given to employee minus total expenses logged
+      // Positive => Employee has remaining custody / owes office; Negative => Office owes employee
+      const netBalance = totalCustody - totalLoggedExpenses;
+
+      return `
+        <div class="space-y-6">
+          <div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm flex flex-wrap items-center justify-between gap-4">
+            <div class="flex items-center gap-3 flex-wrap">
+              <h2 class="text-base font-bold text-slate-900">Employee Statement & Custody</h2>
+              ${full ? `
+                <select id="employeeStatementSelect" class="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold bg-white">
+                  ${state.users.map(u => `
+                    <option value="${u.id}" ${String(u.id) === String(targetUser?.id) ? "selected" : ""}>
+                      ${u.full_name} (${u.role})
+                    </option>
+                  `).join("")}
+                </select>
+              ` : `
+                <span class="text-xs font-semibold px-3 py-1 rounded-full bg-slate-100 text-slate-700">
+                  ${targetUser?.full_name || ""}
+                </span>
+              `}
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+              <p class="text-xs font-semibold text-slate-500 uppercase">Custody / Advances Given</p>
+              <p class="text-2xl font-bold text-slate-900 mt-1">${totalCustody.toLocaleString()} EGP</p>
+            </div>
+            <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+              <p class="text-xs font-semibold text-slate-500 uppercase">Total Logged Expenses</p>
+              <p class="text-2xl font-bold text-slate-900 mt-1">${totalLoggedExpenses.toLocaleString()} EGP</p>
+              <p class="text-xs text-slate-400 mt-1">Open: ${unsettledExpenses.toLocaleString()} • Settled: ${settledExpenses.toLocaleString()}</p>
+            </div>
+            <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+              <p class="text-xs font-semibold text-emerald-700 uppercase">Settled by Client</p>
+              <p class="text-2xl font-bold text-emerald-900 mt-1">${settledExpenses.toLocaleString()} EGP</p>
+            </div>
+            <div class="rounded-xl border p-5 shadow-sm ${
+              netBalance >= 0 ? "bg-indigo-50 border-indigo-200" : "bg-amber-50 border-amber-200"
+            }">
+              <p class="text-xs font-semibold uppercase ${netBalance >= 0 ? "text-indigo-700" : "text-amber-800"}">
+                ${netBalance >= 0 ? "Remaining Custody (On Employee)" : "Due to Employee (Office Owes)"}
+              </p>
+              <p class="text-2xl font-bold mt-1 ${netBalance >= 0 ? "text-indigo-950" : "text-amber-950"}">
+                ${Math.abs(netBalance).toLocaleString()} EGP
+              </p>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            ${full ? `
+              <form id="addCustodyForm" class="lg:col-span-4 bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3.5 h-fit">
+                <h3 class="text-base font-bold text-slate-900">Record Custody / Advance</h3>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-600 mb-1">Employee *</label>
+                  <select name="employee_id" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white" required>
+                    ${state.users.map(u => `
+                      <option value="${u.id}" ${String(u.id) === String(targetUser?.id) ? "selected" : ""}>
+                        ${u.full_name}
+                      </option>
+                    `).join("")}
+                  </select>
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-600 mb-1">Amount (EGP) *</label>
+                  <input name="amount" type="number" step="0.01" value="${state.newCustody.amount}" placeholder="0.00" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" required />
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-600 mb-1">Type</label>
+                  <select name="custody_type" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
+                    <option value="Custody">Custody (عهدة)</option>
+                    <option value="Advance">Advance (سلفة)</option>
+                    <option value="Reimbursement">Reimbursement (سداد مصروف)</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-600 mb-1">Date</label>
+                  <input name="custody_date" type="date" value="${state.newCustody.custody_date}" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-600 mb-1">Notes</label>
+                  <input name="notes" value="${state.newCustody.notes}" placeholder="e.g., Field expenses custody" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                </div>
+                <button type="submit" class="w-full py-2.5 rounded-lg bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 transition">
+                  Save Custody Entry
+                </button>
+              </form>
+            ` : ""}
+
+            <div class="${full ? "lg:col-span-8" : "lg:col-span-12"} space-y-6">
+              <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+                <h3 class="text-base font-bold text-slate-900 mb-3">Custody & Settlement Entries (${empCustody.length})</h3>
+                <div class="overflow-x-auto">
+                  <table class="w-full text-left border-collapse">
+                    <thead>
+                      <tr class="border-b border-slate-200 text-xs font-semibold text-slate-500 uppercase">
+                        <th class="py-2 pr-3">Date</th>
+                        <th class="py-2 pr-3">Type</th>
+                        <th class="py-2 pr-3">Notes</th>
+                        <th class="py-2 text-right">Amount</th>
+                      </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-100 text-sm">
+                      ${empCustody.map(c => `
+                        <tr>
+                          <td class="py-2.5 pr-3 text-xs text-slate-500">${c.custody_date || ""}</td>
+                          <td class="py-2.5 pr-3"><span class="text-xs font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-700">${c.custody_type || "Custody"}</span></td>
+                          <td class="py-2.5 pr-3 text-slate-600">${c.notes || "—"}</td>
+                          <td class="py-2.5 text-right font-bold text-slate-900">${Number(c.amount || 0).toLocaleString()} EGP</td>
+                        </tr>
+                      `).join("")}
+                      ${empCustody.length === 0 ? `<tr><td colspan="4" class="py-4 text-center text-slate-400">No custody entries recorded yet.</td></tr>` : ""}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+                <h3 class="text-base font-bold text-slate-900 mb-3">Employee Expenses & Client Settlement Status (${empExpenses.length})</h3>
+                <div class="overflow-x-auto">
+                  <table class="w-full text-left border-collapse">
+                    <thead>
+                      <tr class="border-b border-slate-200 text-xs font-semibold text-slate-500 uppercase">
+                        <th class="py-2 pr-3">Date</th>
+                        <th class="py-2 pr-3">Client</th>
+                        <th class="py-2 pr-3">Details</th>
+                        <th class="py-2 pr-3">Client Settlement</th>
+                        <th class="py-2 text-right">Amount</th>
+                      </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-100 text-sm">
+                      ${empExpenses.map(ex => `
+                        <tr>
+                          <td class="py-2.5 pr-3 text-xs text-slate-500">${ex.expense_date || ""}</td>
+                          <td class="py-2.5 pr-3 font-medium text-slate-800">${getClientLabel(ex.client_id)}</td>
+                          <td class="py-2.5 pr-3 text-slate-600">${ex.description || ex.expense_type || "—"}</td>
+                          <td class="py-2.5 pr-3">
+                            <span class="text-xs font-bold px-2.5 py-0.5 rounded-full border ${
+                              ex.is_settled
+                                ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                : "bg-amber-50 text-amber-700 border-amber-200"
+                            }">
+                              ${ex.is_settled ? "Settled by Client" : "Open"}
+                            </span>
+                          </td>
+                          <td class="py-2.5 text-right font-bold text-slate-900">${Number(ex.amount || 0).toLocaleString()} EGP</td>
+                        </tr>
+                      `).join("")}
+                      ${empExpenses.length === 0 ? `<tr><td colspan="5" class="py-4 text-center text-slate-400">No expenses logged by this employee.</td></tr>` : ""}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -1246,7 +1590,7 @@
           )
         : state.clients;
 
-      const client = matchingClients.find(c => c.id === state.selectedStatementClientId)
+      const client = matchingClients.find(c => String(c.id) === String(state.selectedStatementClientId))
         || matchingClients[0]
         || getClientById(state.selectedStatementClientId)
         || state.clients[0]
@@ -1256,22 +1600,38 @@
         return `<div class="bg-white rounded-xl border border-slate-200 p-8 text-center text-slate-400">No clients available.</div>`;
       }
 
-      const cExpenses = state.expenses.filter(e => e.client_id === client.id);
-      const totalExpenses = cExpenses.reduce((s, x) => s + (Number(x.amount) || 0), 0);
+      const allClientExpenses = state.expenses.filter(e => String(e.client_id) === String(client.id));
+      const cExpenses = allClientExpenses.filter(e =>
+        isWithinDateRange(e.expense_date, state.statementDateFrom, state.statementDateTo)
+      );
+
+      const openExpenses = cExpenses.filter(e => !e.is_settled);
+      const settledExpensesList = cExpenses.filter(e => e.is_settled);
+
+      const openExpensesTotal = openExpenses.reduce((s, x) => s + (Number(x.amount) || 0), 0);
+      const settledExpensesTotal = settledExpensesList.reduce((s, x) => s + (Number(x.amount) || 0), 0);
+      const totalPeriodExpenses = openExpensesTotal + settledExpensesTotal;
+
       const officeFees = Number(client.office_fees) || 0;
-      const grandTotal = officeFees + totalExpenses;
+      const grandTotal = officeFees + openExpensesTotal;
       const paidAmount = Number(client.paid_amount) || 0;
       const remainingAmount = grandTotal - paidAmount;
 
       const byEmployeeMap = {};
       cExpenses.forEach(e => {
         const name = getUserName(e.employee_id);
-        if (!byEmployeeMap[name]) byEmployeeMap[name] = { total: 0, items: [] };
-        byEmployeeMap[name].total += Number(e.amount) || 0;
+        if (!byEmployeeMap[name]) byEmployeeMap[name] = { openTotal: 0, settledTotal: 0, items: [] };
+        const amt = Number(e.amount) || 0;
+        if (e.is_settled) byEmployeeMap[name].settledTotal += amt;
+        else byEmployeeMap[name].openTotal += amt;
         byEmployeeMap[name].items.push(e);
       });
 
-      const cItems = state.statementItems.filter(s => s.client_id === client.id);
+      const autoCompletedTasks = state.tasks.filter(t =>
+        String(t.client_id) === String(client.id) && t.stage === "Completed"
+      );
+
+      const cItems = state.statementItems.filter(s => String(s.client_id) === String(client.id));
 
       return `
         <div class="space-y-6">
@@ -1282,16 +1642,31 @@
                 type="text"
                 value="${state.statementSearchQuery}"
                 placeholder="Search client code or company name..."
-                class="w-full sm:w-64 rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-slate-900"
+                class="w-full sm:w-56 rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-slate-900"
               />
-              <label class="text-xs font-bold text-slate-600 uppercase">Select Client:</label>
               <select id="statementClientSelect" class="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold bg-white">
-                ${matchingClients.map(c => `<option value="${c.id}" ${c.id === client.id ? "selected" : ""}>${c.client_code} - ${c.company_name}</option>`).join("")}
+                ${matchingClients.map(c => `<option value="${c.id}" ${String(c.id) === String(client.id) ? "selected" : ""}>${c.client_code} - ${c.company_name}</option>`).join("")}
               </select>
+              <label class="text-xs font-bold text-slate-600">From:</label>
+              <input id="statementDateFromInput" type="date" value="${state.statementDateFrom}" class="rounded-lg border border-slate-300 px-2.5 py-2 text-xs bg-white" />
+              <label class="text-xs font-bold text-slate-600">To:</label>
+              <input id="statementDateToInput" type="date" value="${state.statementDateTo}" class="rounded-lg border border-slate-300 px-2.5 py-2 text-xs bg-white" />
+              ${(state.statementDateFrom || state.statementDateTo) ? `
+                <button id="clearStatementDateBtn" type="button" class="text-xs font-semibold px-2.5 py-2 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50">
+                  Reset Dates
+                </button>
+              ` : ""}
             </div>
-            <button onclick="window.print()" class="px-4 py-2 rounded-lg bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 transition">
-              Print Statement
-            </button>
+            <div class="flex items-center gap-2">
+              ${full && openExpenses.length > 0 ? `
+                <button id="settleAllClientExpensesBtn" data-client-id="${client.id}" type="button" class="px-3.5 py-2 rounded-lg bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 transition">
+                  Settle Open Expenses (${openExpensesTotal.toLocaleString()} EGP)
+                </button>
+              ` : ""}
+              <button onclick="window.print()" class="px-4 py-2 rounded-lg bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 transition">
+                Print Statement
+              </button>
+            </div>
           </div>
 
           <div class="bg-white rounded-xl border border-slate-200 p-6 shadow-sm print-card space-y-6">
@@ -1302,8 +1677,9 @@
                 <p class="text-sm text-slate-500">Tax No: ${client.tax_number || "—"} • Tax Office: ${client.tax_office || "—"}</p>
               </div>
               <div class="text-right">
-                <p class="text-xs text-slate-500">Grand Total (Fees + Expenses)</p>
+                <p class="text-xs text-slate-500">Grand Total (Fees + Open Expenses)</p>
                 <p class="text-2xl font-bold text-slate-900">${grandTotal.toLocaleString()} EGP</p>
+                <p class="text-xs text-emerald-700 font-semibold mt-0.5">Settled Expenses: ${settledExpensesTotal.toLocaleString()} EGP</p>
               </div>
             </div>
 
@@ -1319,9 +1695,9 @@
                 ` : ""}
               </div>
               <div class="p-4 rounded-xl bg-slate-50 border border-slate-200">
-                <p class="text-xs font-semibold text-slate-500">Total Staff Expenses</p>
-                <p class="text-lg font-bold text-slate-900 mt-1">${totalExpenses.toLocaleString()} EGP</p>
-                <p class="text-xs text-slate-500 mt-1">${cExpenses.length} expense entries</p>
+                <p class="text-xs font-semibold text-slate-500">Open Staff Expenses</p>
+                <p class="text-lg font-bold text-slate-900 mt-1">${openExpensesTotal.toLocaleString()} EGP</p>
+                <p class="text-xs text-slate-500 mt-1">Period Total: ${totalPeriodExpenses.toLocaleString()} EGP (${cExpenses.length} entries)</p>
               </div>
               ${full ? `
                 <div class="p-4 rounded-xl bg-emerald-50 border border-emerald-200">
@@ -1347,36 +1723,83 @@
             </div>
 
             <div>
-              <h3 class="text-sm font-bold text-slate-900 uppercase mb-3">Expenses Breakdown by Employee</h3>
+              <h3 class="text-sm font-bold text-slate-900 uppercase mb-3">Expenses Breakdown & Settlement by Employee</h3>
               <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
                 ${Object.entries(byEmployeeMap).map(([empName, info]) => `
-                  <div class="p-4 rounded-xl border border-slate-200">
-                    <div class="flex items-center justify-between mb-2">
+                  <div class="p-4 rounded-xl border border-slate-200 space-y-2.5">
+                    <div class="flex items-center justify-between">
                       <span class="font-bold text-sm text-slate-800">${empName}</span>
-                      <span class="font-bold text-sm text-slate-900">${info.total.toLocaleString()} EGP</span>
+                      <span class="font-bold text-sm text-slate-900">Open: ${info.openTotal.toLocaleString()} EGP</span>
                     </div>
-                    <ul class="text-xs text-slate-600 space-y-1">
+                    <p class="text-[11px] text-emerald-700 font-semibold">Settled for employee: ${info.settledTotal.toLocaleString()} EGP</p>
+                    <ul class="text-xs text-slate-600 space-y-1.5">
                       ${info.items.map(it => `
-                        <li class="flex justify-between">
-                          <span>• ${it.expense_type}: ${it.description || "—"}</span>
-                          <span class="font-semibold">${Number(it.amount).toLocaleString()}</span>
+                        <li class="flex items-center justify-between gap-2 py-1 border-t border-slate-100">
+                          <span class="${it.is_settled ? "line-through text-slate-400" : ""}">
+                            • ${it.expense_date || ""} — ${it.expense_type}: ${it.description || "—"} (${Number(it.amount).toLocaleString()} EGP)
+                          </span>
+                          ${full ? `
+                            <button
+                              type="button"
+                              data-expense-id="${it.id}"
+                              data-next-settled="${!it.is_settled}"
+                              class="toggle-expense-settled-btn shrink-0 text-[11px] font-semibold px-2 py-0.5 rounded border no-print ${
+                                it.is_settled
+                                  ? "bg-white text-slate-600 border-slate-300 hover:bg-slate-50"
+                                  : "bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100"
+                              }"
+                            >
+                              ${it.is_settled ? "Unsettle" : "Settle"}
+                            </button>
+                          ` : `
+                            <span class="text-[11px] font-semibold ${it.is_settled ? "text-emerald-700" : "text-amber-700"}">
+                              ${it.is_settled ? "Settled" : "Open"}
+                            </span>
+                          `}
                         </li>
                       `).join("")}
                     </ul>
                   </div>
                 `).join("")}
-                ${Object.keys(byEmployeeMap).length === 0 ? `<p class="text-sm text-slate-400">No expenses logged for this client.</p>` : ""}
+                ${Object.keys(byEmployeeMap).length === 0 ? `<p class="text-sm text-slate-400">No expenses logged for this client in the selected period.</p>` : ""}
               </div>
             </div>
 
             <div>
-              <h3 class="text-sm font-bold text-slate-900 uppercase mb-3">Client Requirements & Completed By</h3>
+              <h3 class="text-sm font-bold text-slate-900 uppercase mb-3">
+                Completed Tasks for Client — Automatic (${autoCompletedTasks.length})
+              </h3>
+              <div class="overflow-x-auto">
+                <table class="w-full text-left border-collapse">
+                  <thead>
+                    <tr class="border-b border-slate-200 text-xs font-semibold text-slate-500 uppercase">
+                      <th class="py-2.5 pr-4">Task / Completed Work</th>
+                      <th class="py-2.5 pr-4">Completed By</th>
+                      <th class="py-2.5">Stage</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-slate-100 text-sm">
+                    ${autoCompletedTasks.map(task => `
+                      <tr>
+                        <td class="py-2.5 pr-4 font-medium text-slate-800">${task.title}</td>
+                        <td class="py-2.5 pr-4 font-semibold text-indigo-700">${getUserName(task.assigned_to)}</td>
+                        <td class="py-2.5"><span class="text-xs px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 font-semibold">Completed</span></td>
+                      </tr>
+                    `).join("")}
+                    ${autoCompletedTasks.length === 0 ? `<tr><td colspan="3" class="py-4 text-center text-slate-400">No completed tasks for this client yet.</td></tr>` : ""}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div>
+              <h3 class="text-sm font-bold text-slate-900 uppercase mb-3">Additional Manual Statement Notes / Items</h3>
 
               <form id="addStatementItemForm" class="grid grid-cols-1 sm:grid-cols-4 gap-2.5 bg-slate-50 p-3.5 rounded-xl border border-slate-200 mb-4 no-print">
                 <input type="hidden" name="client_id" value="${client.id}" />
                 <input name="requirement_title" value="${state.newStatementItem.requirement_title}" placeholder="Requirement / Item" class="sm:col-span-2 rounded-lg border border-slate-300 px-3 py-1.5 text-sm bg-white" required />
                 <select name="completed_by" class="rounded-lg border border-slate-300 px-3 py-1.5 text-sm bg-white">
-                  ${state.users.map(u => `<option value="${u.id}" ${state.newStatementItem.completed_by === u.id ? "selected" : ""}>Completed by: ${u.full_name}</option>`).join("")}
+                  ${state.users.map(u => `<option value="${u.id}" ${String(state.newStatementItem.completed_by) === String(u.id) ? "selected" : ""}>Completed by: ${u.full_name}</option>`).join("")}
                 </select>
                 <button type="submit" class="rounded-lg bg-slate-900 text-white text-sm font-semibold py-1.5 hover:bg-slate-800">
                   Add Item
@@ -1402,7 +1825,7 @@
                         <td class="py-2.5"><span class="text-xs px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 font-semibold">${item.status || "Completed"}</span></td>
                       </tr>
                     `).join("")}
-                    ${cItems.length === 0 ? `<tr><td colspan="4" class="py-4 text-center text-slate-400">No items added yet.</td></tr>` : ""}
+                    ${cItems.length === 0 ? `<tr><td colspan="4" class="py-4 text-center text-slate-400">No additional manual items added yet.</td></tr>` : ""}
                   </tbody>
                 </table>
               </div>
@@ -1474,7 +1897,7 @@
                 </thead>
                 <tbody class="divide-y divide-slate-100 text-sm">
                   ${state.users.map(u => {
-                    const isAdel = u.role === "Full Access" || u.full_name.toLowerCase().includes("adel");
+                    const isAdel = isAdelUser(u);
                     return `
                       <tr>
                         <td class="py-3 pr-3">
@@ -1520,6 +1943,7 @@
       else if (state.activeTab === "archive") bodyHtml = renderArchive();
       else if (state.activeTab === "tasks") bodyHtml = renderTasks();
       else if (state.activeTab === "expenses") bodyHtml = renderExpenses();
+      else if (state.activeTab === "employee_statement") bodyHtml = renderEmployeeStatement();
       else if (state.activeTab === "statement") bodyHtml = renderStatement();
       else if (state.activeTab === "users") bodyHtml = renderUsers();
 
@@ -1719,12 +2143,55 @@
         });
       }
 
+      const expenseDateFromInput = document.getElementById("expenseDateFromInput");
+      if (expenseDateFromInput) {
+        expenseDateFromInput.addEventListener("change", (e) => {
+          state.expenseDateFrom = e.target.value;
+          render();
+        });
+      }
+
+      const expenseDateToInput = document.getElementById("expenseDateToInput");
+      if (expenseDateToInput) {
+        expenseDateToInput.addEventListener("change", (e) => {
+          state.expenseDateTo = e.target.value;
+          render();
+        });
+      }
+
+      const clearExpenseDateBtn = document.getElementById("clearExpenseDateBtn");
+      if (clearExpenseDateBtn) {
+        clearExpenseDateBtn.addEventListener("click", () => {
+          state.expenseDateFrom = "";
+          state.expenseDateTo = "";
+          render();
+        });
+      }
+
       const addExpenseForm = document.getElementById("addExpenseForm");
       if (addExpenseForm) {
         addExpenseForm.addEventListener("submit", (e) => {
           const fd = new FormData(addExpenseForm);
           state.newExpense = Object.fromEntries(fd.entries());
           handleAddExpense(e);
+        });
+      }
+
+      const employeeStatementSelect = document.getElementById("employeeStatementSelect");
+      if (employeeStatementSelect) {
+        employeeStatementSelect.addEventListener("change", (e) => {
+          state.selectedEmployeeStatementId = e.target.value;
+          state.newCustody.employee_id = e.target.value;
+          render();
+        });
+      }
+
+      const addCustodyForm = document.getElementById("addCustodyForm");
+      if (addCustodyForm) {
+        addCustodyForm.addEventListener("submit", (e) => {
+          const fd = new FormData(addCustodyForm);
+          state.newCustody = Object.fromEntries(fd.entries());
+          handleAddCustody(e);
         });
       }
 
@@ -1757,6 +2224,45 @@
           render();
         });
       }
+
+      const statementDateFromInput = document.getElementById("statementDateFromInput");
+      if (statementDateFromInput) {
+        statementDateFromInput.addEventListener("change", (e) => {
+          state.statementDateFrom = e.target.value;
+          render();
+        });
+      }
+
+      const statementDateToInput = document.getElementById("statementDateToInput");
+      if (statementDateToInput) {
+        statementDateToInput.addEventListener("change", (e) => {
+          state.statementDateTo = e.target.value;
+          render();
+        });
+      }
+
+      const clearStatementDateBtn = document.getElementById("clearStatementDateBtn");
+      if (clearStatementDateBtn) {
+        clearStatementDateBtn.addEventListener("click", () => {
+          state.statementDateFrom = "";
+          state.statementDateTo = "";
+          render();
+        });
+      }
+
+      const settleAllClientExpensesBtn = document.getElementById("settleAllClientExpensesBtn");
+      if (settleAllClientExpensesBtn) {
+        settleAllClientExpensesBtn.addEventListener("click", () => {
+          handleSettleAllClientExpenses(settleAllClientExpensesBtn.dataset.clientId);
+        });
+      }
+
+      document.querySelectorAll(".toggle-expense-settled-btn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const nextVal = btn.dataset.nextSettled === "true";
+          handleToggleExpenseSettled(btn.dataset.expenseId, nextVal);
+        });
+      });
 
       const saveFeesBtn = document.getElementById("saveFeesBtn");
       if (saveFeesBtn) {
@@ -1801,7 +2307,7 @@
 
       document.querySelectorAll(".toggle-stmt-btn").forEach(btn => {
         btn.addEventListener("click", () => {
-          const u = state.users.find(x => x.id === btn.dataset.userId);
+          const u = state.users.find(x => String(x.id) === String(btn.dataset.userId));
           if (u) handleToggleUserStatementPerm(u);
         });
       });
