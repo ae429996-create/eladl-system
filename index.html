@@ -2246,16 +2246,6 @@
       const paidAmount = Number(client.paid_amount) || 0;
       const remainingAmount = grandTotal - paidAmount;
 
-      const byEmployeeMap = {};
-      cExpenses.forEach(e => {
-        const name = getUserName(e.employee_id);
-        if (!byEmployeeMap[name]) byEmployeeMap[name] = { openTotal: 0, settledTotal: 0, items: [] };
-        const amt = Number(e.amount) || 0;
-        if (e.is_settled) byEmployeeMap[name].settledTotal += amt;
-        else byEmployeeMap[name].openTotal += amt;
-        byEmployeeMap[name].items.push(e);
-      });
-
       const autoCompletedTasks = state.tasks.filter(t =>
         String(t.client_id) === String(client.id) && t.stage === "Completed"
       );
@@ -2347,6 +2337,7 @@
                   <tr class="border-b border-slate-800 font-bold text-slate-900 uppercase">
                     <th class="py-1.5 pr-2">#</th>
                     <th class="py-1.5 pr-2">Date</th>
+                    <th class="py-1.5 pr-2">Employee</th>
                     <th class="py-1.5 pr-2">Type</th>
                     <th class="py-1.5 pr-2">Description</th>
                     <th class="py-1.5 pr-2">Status</th>
@@ -2358,13 +2349,14 @@
                     <tr>
                       <td class="py-2 pr-2 font-bold">${i + 1}</td>
                       <td class="py-2 pr-2">${ex.expense_date || ""}</td>
+                      <td class="py-2 pr-2 font-semibold">${getUserName(ex.employee_id)}</td>
                       <td class="py-2 pr-2">${ex.expense_type}</td>
                       <td class="py-2 pr-2">${cleanExpenseDescription(ex) || "—"}</td>
                       <td class="py-2 pr-2">${ex.is_settled ? "Settled" : "Unsettled"}</td>
                       <td class="py-2 text-right font-bold">${Number(ex.amount || 0).toLocaleString()} EGP</td>
                     </tr>
                   `).join("")}
-                  ${cExpenses.length === 0 ? `<tr><td colspan="6" class="py-3 text-center text-slate-500">No expenses in this period.</td></tr>` : ""}
+                  ${cExpenses.length === 0 ? `<tr><td colspan="7" class="py-3 text-center text-slate-500">No expenses in this period.</td></tr>` : ""}
                 </tbody>
               </table>
             </div>
@@ -2459,48 +2451,65 @@
             </div>
 
             <div>
-              <h3 class="text-sm font-bold text-slate-900 uppercase mb-3">Expenses Breakdown & Settlement by Employee</h3>
-              <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-                ${Object.entries(byEmployeeMap).map(([empName, info]) => `
-                  <div class="p-4 rounded-xl border border-slate-200 space-y-2.5">
-                    <div class="flex items-center justify-between">
-                      <span class="font-bold text-sm text-slate-800">${empName}</span>
-                      <span class="font-bold text-sm text-slate-900">Unsettled: ${info.openTotal.toLocaleString()} EGP</span>
-                    </div>
-                    <p class="text-[11px] text-emerald-700 font-semibold">Settled on client: ${info.settledTotal.toLocaleString()} EGP</p>
-                    <ul class="text-xs text-slate-600 space-y-1.5">
-                      ${info.items.map(it => {
-                        const rUrl = extractReceiptUrl(it);
-                        return `
-                        <li class="flex items-center justify-between gap-2 py-1 border-t border-slate-100">
-                          <span class="${it.is_settled ? "line-through text-slate-400" : ""}">
-                            • ${it.expense_date || ""} — ${it.expense_type}: ${cleanExpenseDescription(it) || "—"} (${Number(it.amount).toLocaleString()} EGP)
-                            ${rUrl ? ` • <button type="button" data-receipt-url="${encodeURIComponent(rUrl)}" class="open-receipt-btn text-indigo-700 font-semibold underline">Receipt</button>` : ""}
-                          </span>
-                          ${full ? `
-                            <button
-                              type="button"
-                              data-expense-id="${it.id}"
-                              data-next-settled="${!it.is_settled}"
-                              class="toggle-expense-settled-btn shrink-0 text-[11px] font-semibold px-2 py-0.5 rounded border ${
-                                it.is_settled
-                                  ? "bg-white text-slate-600 border-slate-300 hover:bg-slate-50"
-                                  : "bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100"
-                              }"
-                            >
-                              ${it.is_settled ? "Unsettle" : "Settle"}
-                            </button>
-                          ` : `
-                            <span class="text-[11px] font-semibold ${it.is_settled ? "text-emerald-700" : "text-amber-700"}">
-                              ${it.is_settled ? "Settled" : "Unsettled"}
-                            </span>
-                          `}
-                        </li>
-                      `}).join("")}
-                    </ul>
-                  </div>
-                `).join("")}
-                ${Object.keys(byEmployeeMap).length === 0 ? `<p class="text-sm text-slate-400">No expenses logged for this client in the selected period.</p>` : ""}
+              <h3 class="text-sm font-bold text-slate-900 uppercase mb-3">
+                Client Expenses List — Unified Chronological (${cExpenses.length})
+              </h3>
+              <div class="overflow-x-auto rounded-xl border border-slate-200">
+                <table class="w-full text-left border-collapse">
+                  <thead>
+                    <tr class="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600 uppercase">
+                      <th class="py-2.5 px-3">Date</th>
+                      <th class="py-2.5 px-3">Employee</th>
+                      <th class="py-2.5 px-3">Type</th>
+                      <th class="py-2.5 px-3">Details & Receipt</th>
+                      <th class="py-2.5 px-3 text-right">Amount</th>
+                      <th class="py-2.5 px-3 text-right">Settlement</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-slate-100 text-sm">
+                    ${cExpenses.map(it => {
+                      const rUrl = extractReceiptUrl(it);
+                      const descText = cleanExpenseDescription(it);
+                      return `
+                        <tr class="${it.is_settled ? "bg-emerald-50/40" : "hover:bg-slate-50/60"}">
+                          <td class="py-3 px-3 text-xs text-slate-500 whitespace-nowrap">${it.expense_date || "—"}</td>
+                          <td class="py-3 px-3 font-semibold text-slate-800 whitespace-nowrap">${getUserName(it.employee_id)}</td>
+                          <td class="py-3 px-3 whitespace-nowrap">
+                            <span class="text-xs font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-700">${it.expense_type || "Expense"}</span>
+                          </td>
+                          <td class="py-3 px-3 text-slate-700">
+                            <span class="${it.is_settled ? "line-through text-slate-400" : ""}">${descText || "—"}</span>
+                            ${rUrl ? ` • <button type="button" data-receipt-url="${encodeURIComponent(rUrl)}" class="open-receipt-btn text-xs text-indigo-700 font-semibold underline">Receipt</button>` : ""}
+                          </td>
+                          <td class="py-3 px-3 text-right font-bold text-slate-900 whitespace-nowrap">${Number(it.amount || 0).toLocaleString()} EGP</td>
+                          <td class="py-3 px-3 text-right whitespace-nowrap">
+                            ${full ? `
+                              <button
+                                type="button"
+                                data-expense-id="${it.id}"
+                                data-next-settled="${!it.is_settled}"
+                                class="toggle-expense-settled-btn text-xs font-semibold px-2.5 py-1 rounded border ${
+                                  it.is_settled
+                                    ? "bg-white text-slate-600 border-slate-300 hover:bg-slate-50"
+                                    : "bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100"
+                                }"
+                              >
+                                ${it.is_settled ? "Unsettle" : "Settle"}
+                              </button>
+                            ` : `
+                              <span class="text-xs font-semibold ${it.is_settled ? "text-emerald-700" : "text-amber-700"}">
+                                ${it.is_settled ? "Settled" : "Unsettled"}
+                              </span>
+                            `}
+                          </td>
+                        </tr>
+                      `;
+                    }).join("")}
+                    ${cExpenses.length === 0 ? `
+                      <tr><td colspan="6" class="py-5 text-center text-sm text-slate-400">No expenses logged for this client in the selected period.</td></tr>
+                    ` : ""}
+                  </tbody>
+                </table>
               </div>
             </div>
 
