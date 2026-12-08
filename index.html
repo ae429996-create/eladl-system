@@ -1484,18 +1484,11 @@
       const empExpenses = state.expenses.filter(e => String(e.employee_id) === String(targetUser?.id));
       const empCustody = state.custodyEntries.filter(c => String(c.employee_id) === String(targetUser?.id));
 
-      // Custody / money given to employee by Adel or Reviewer
       const custodyGiven = empCustody.reduce((s, c) => s + (Number(c.amount) || 0), 0);
-      // Total expenses logged by employee
       const totalExpensesLogged = empExpenses.reduce((s, e) => s + (Number(e.amount) || 0), 0);
-      // Expenses already settled by client
       const settledByClient = empExpenses.filter(e => e.is_settled).reduce((s, e) => s + (Number(e.amount) || 0), 0);
-      // Expenses still unsettled on client
       const unsettledOnClient = empExpenses.filter(e => !e.is_settled).reduce((s, e) => s + (Number(e.amount) || 0), 0);
 
-      // Net balance: Custody given - Expenses logged
-      // > 0 => Employee holds remaining custody (3alayh / with employee)
-      // < 0 => Office owes employee (leh / due to employee)
       const balanceDiff = custodyGiven - totalExpensesLogged;
 
       return `
@@ -1539,7 +1532,7 @@
                 ${balanceDiff >= 0 ? "Remaining Custody With Employee" : "Due to Employee (Office Owes)"}
               </p>
               <p class="text-2xl font-bold mt-1 ${balanceDiff >= 0 ? "text-indigo-950" : "text-amber-950"}">
-                ${Math.abs(balanceDiff).toLocaleString()} EGP
+                ${balanceDiff.toLocaleString()} EGP
               </p>
               <p class="text-xs mt-1 ${balanceDiff >= 0 ? "text-indigo-700" : "text-amber-800"}">
                 Custody ${custodyGiven.toLocaleString()} − Expenses ${totalExpensesLogged.toLocaleString()}
