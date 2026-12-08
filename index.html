@@ -121,6 +121,10 @@
       return isFullAccess() || isReviewer();
     }
 
+    function canRecordCustody() {
+      return isFullAccess() || isReviewer();
+    }
+
     function canViewStatement() {
       if (!state.currentUser) return false;
       return isFullAccess() || isReviewer() || Boolean(state.currentUser.can_view_full_statement);
@@ -516,16 +520,21 @@
 
     async function handleAddCustody(e) {
       e.preventDefault();
-      if (!isFullAccess()) return showNotice("Only Adel Diab (Full Access) can manage employee custody.", "error");
+      if (!canRecordCustody()) {
+        return showNotice("Only Adel Diab (Full Access) or Reviewer can record custody given to an employee.", "error");
+      }
       const cu = state.newCustody;
       if (!cu.employee_id || !cu.amount || Number(cu.amount) <= 0) {
         return showNotice("Please choose an employee and enter a valid amount.", "error");
       }
+      const recorderTag = state.currentUser ? ` [By ${state.currentUser.full_name}]` : "";
+      const cleanNotes = ((cu.notes || "").trim() || "Custody given") + recorderTag;
+
       const { error } = await db.from("employee_custody").insert([{
         employee_id: cu.employee_id,
         amount: Number(cu.amount),
         custody_type: cu.custody_type || "Custody",
-        notes: (cu.notes || "").trim(),
+        notes: cleanNotes,
         custody_date: cu.custody_date || new Date().toISOString().slice(0, 10)
       }]);
       if (error) {
@@ -543,7 +552,7 @@
         notes: "",
         custody_date: new Date().toISOString().slice(0, 10)
       };
-      showNotice("Employee custody entry saved.");
+      showNotice("Custody recorded and synced automatically to employee balance.");
       await loadAllData();
     }
 
@@ -680,7 +689,7 @@
         description: "",
         expense_date: new Date().toISOString().slice(0, 10)
       };
-      showNotice("Expense recorded and synced across staff, reviewer & management.");
+      showNotice("Expense recorded and synced automatically to employee balance.");
       await loadAllData();
     }
 
@@ -1321,7 +1330,7 @@
             <p class="text-xs text-slate-500">
               ${auditor
                 ? "Audit all client expenses or log an entry synced with the employee and owner."
-                : "Search by client code and log what you spent on a client."}
+                : "Search by client code and log what you spent on companies & transportation."}
             </p>
             <div>
               <label class="block text-xs font-semibold text-slate-600 mb-1">Search by Client Code / Name</label>
@@ -1374,7 +1383,7 @@
             </div>
             <div>
               <label class="block text-xs font-semibold text-slate-600 mb-1">Details / What was done</label>
-              <textarea name="description" rows="2" placeholder="e.g., Tax authority visit & documents copy" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">${state.newExpense.description}</textarea>
+              <textarea name="description" rows="2" placeholder="e.g., Transportation to tax office & printing" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">${state.newExpense.description}</textarea>
             </div>
             <button type="submit" class="w-full py-2.5 rounded-lg bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 transition">
               Submit Expense
@@ -1466,7 +1475,8 @@
 
     function renderEmployeeStatement() {
       const full = isFullAccess();
-      const targetUserId = full
+      const canCustody = canRecordCustody();
+      const targetUserId = canCustody
         ? (state.selectedEmployeeStatementId || state.currentUser?.id)
         : state.currentUser?.id;
 
@@ -1474,7 +1484,7 @@
       const empExpenses = state.expenses.filter(e => String(e.employee_id) === String(targetUser?.id));
       const empCustody = state.custodyEntries.filter(c => String(c.employee_id) === String(targetUser?.id));
 
-      // Custody / money given to employee
+      // Custody / money given to employee by Adel or Reviewer
       const custodyGiven = empCustody.reduce((s, c) => s + (Number(c.amount) || 0), 0);
       // Total expenses logged by employee
       const totalExpensesLogged = empExpenses.reduce((s, e) => s + (Number(e.amount) || 0), 0);
@@ -1483,16 +1493,17 @@
       // Expenses still unsettled on client
       const unsettledOnClient = empExpenses.filter(e => !e.is_settled).reduce((s, e) => s + (Number(e.amount) || 0), 0);
 
-      // Simple employee balance: Custody given - Expenses logged
-      // > 0 => Custody remaining with employee; < 0 => Amount owed to employee
+      // Net balance: Custody given - Expenses logged
+      // > 0 => Employee holds remaining custody (3alayh / with employee)
+      // < 0 => Office owes employee (leh / due to employee)
       const balanceDiff = custodyGiven - totalExpensesLogged;
 
       return `
         <div class="space-y-6">
           <div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm flex flex-wrap items-center justify-between gap-4">
             <div class="flex items-center gap-3 flex-wrap">
-              <h2 class="text-base font-bold text-slate-900">Employee Custody & Expense Summary</h2>
-              ${full ? `
+              <h2 class="text-base font-bold text-slate-900">Employee Custody & Expense Statement</h2>
+              ${canCustody ? `
                 <select id="employeeStatementSelect" class="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold bg-white">
                   ${state.users.map(u => `
                     <option value="${u.id}" ${String(u.id) === String(targetUser?.id) ? "selected" : ""}>
@@ -1512,30 +1523,37 @@
             <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
               <p class="text-xs font-semibold text-slate-500 uppercase">Custody Given to Employee</p>
               <p class="text-2xl font-bold text-slate-900 mt-1">${custodyGiven.toLocaleString()} EGP</p>
+              <p class="text-xs text-slate-400 mt-1">Recorded by Full Access or Reviewer</p>
             </div>
             <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
               <p class="text-xs font-semibold text-slate-500 uppercase">Expenses Logged by Employee</p>
               <p class="text-2xl font-bold text-slate-900 mt-1">${totalExpensesLogged.toLocaleString()} EGP</p>
               <p class="text-xs text-slate-500 mt-1">
-                Unsettled on client: ${unsettledOnClient.toLocaleString()} • Settled by client: ${settledByClient.toLocaleString()}
+                Unsettled on client: ${unsettledOnClient.toLocaleString()} • Settled on client: ${settledByClient.toLocaleString()}
               </p>
             </div>
             <div class="rounded-xl border p-5 shadow-sm ${
               balanceDiff >= 0 ? "bg-indigo-50 border-indigo-200" : "bg-amber-50 border-amber-200"
             }">
               <p class="text-xs font-semibold uppercase ${balanceDiff >= 0 ? "text-indigo-700" : "text-amber-800"}">
-                ${balanceDiff >= 0 ? "Custody Remaining With Employee" : "Due to Employee"}
+                ${balanceDiff >= 0 ? "Remaining Custody With Employee" : "Due to Employee (Office Owes)"}
               </p>
               <p class="text-2xl font-bold mt-1 ${balanceDiff >= 0 ? "text-indigo-950" : "text-amber-950"}">
                 ${Math.abs(balanceDiff).toLocaleString()} EGP
+              </p>
+              <p class="text-xs mt-1 ${balanceDiff >= 0 ? "text-indigo-700" : "text-amber-800"}">
+                Custody ${custodyGiven.toLocaleString()} − Expenses ${totalExpensesLogged.toLocaleString()}
               </p>
             </div>
           </div>
 
           <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            ${full ? `
+            ${canCustody ? `
               <form id="addCustodyForm" class="lg:col-span-4 bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3.5 h-fit">
-                <h3 class="text-base font-bold text-slate-900">Give Custody to Employee</h3>
+                <h3 class="text-base font-bold text-slate-900">Record Custody Given to Employee</h3>
+                <p class="text-xs text-slate-500">
+                  Available for ${full ? "Full Access" : "Reviewer"} — auto-syncs into the employee's statement.
+                </p>
                 <div>
                   <label class="block text-xs font-semibold text-slate-600 mb-1">Employee *</label>
                   <select name="employee_id" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white" required>
@@ -1547,8 +1565,8 @@
                   </select>
                 </div>
                 <div>
-                  <label class="block text-xs font-semibold text-slate-600 mb-1">Amount (EGP) *</label>
-                  <input name="amount" type="number" step="0.01" value="${state.newCustody.amount}" placeholder="0.00" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" required />
+                  <label class="block text-xs font-semibold text-slate-600 mb-1">Amount Given (EGP) *</label>
+                  <input name="amount" type="number" step="0.01" value="${state.newCustody.amount}" placeholder="e.g., 5000" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" required />
                 </div>
                 <div>
                   <label class="block text-xs font-semibold text-slate-600 mb-1">Date</label>
@@ -1556,17 +1574,17 @@
                 </div>
                 <div>
                   <label class="block text-xs font-semibold text-slate-600 mb-1">Notes</label>
-                  <input name="notes" value="${state.newCustody.notes}" placeholder="e.g., Weekly custody" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                  <input name="notes" value="${state.newCustody.notes}" placeholder="e.g., Custody for client visits & transport" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                 </div>
                 <button type="submit" class="w-full py-2.5 rounded-lg bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 transition">
-                  Add Custody
+                  Record Custody
                 </button>
               </form>
             ` : ""}
 
-            <div class="${full ? "lg:col-span-8" : "lg:col-span-12"} space-y-6">
+            <div class="${canCustody ? "lg:col-span-8" : "lg:col-span-12"} space-y-6">
               <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
-                <h3 class="text-base font-bold text-slate-900 mb-3">Custody Given (${empCustody.length})</h3>
+                <h3 class="text-base font-bold text-slate-900 mb-3">Custody Received (${empCustody.length})</h3>
                 <div class="overflow-x-auto">
                   <table class="w-full text-left border-collapse">
                     <thead>
