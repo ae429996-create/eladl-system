@@ -67,11 +67,14 @@
       statementItems: [],
       archiveSearchCode: "",
       statementSearchQuery: "",
+      statementEmployeeFilter: "ALL",
       expenseClientSearch: "",
       expenseDateFrom: "",
       expenseDateTo: "",
       statementDateFrom: "",
       statementDateTo: "",
+      employeeStatementDateFrom: "",
+      employeeStatementDateTo: "",
       selectedEmployeeStatementId: "",
       taskEmployeeFilter: "ALL",
       taskStageFilter: "ALL",
@@ -1981,8 +1984,16 @@
         : state.currentUser?.id;
 
       const targetUser = state.users.find(u => String(u.id) === String(targetUserId)) || state.currentUser;
-      const empExpenses = state.expenses.filter(e => String(e.employee_id) === String(targetUser?.id));
-      const empCustody = state.custodyEntries.filter(c => String(c.employee_id) === String(targetUser?.id));
+
+      const allEmpExpenses = state.expenses.filter(e => String(e.employee_id) === String(targetUser?.id));
+      const allEmpCustody = state.custodyEntries.filter(c => String(c.employee_id) === String(targetUser?.id));
+
+      const empExpenses = allEmpExpenses.filter(e =>
+        isWithinDateRange(e.expense_date, state.employeeStatementDateFrom, state.employeeStatementDateTo)
+      );
+      const empCustody = allEmpCustody.filter(c =>
+        isWithinDateRange(c.custody_date, state.employeeStatementDateFrom, state.employeeStatementDateTo)
+      );
 
       const custodyGiven = empCustody.reduce((s, c) => s + (Number(c.amount) || 0), 0);
       const totalExpensesLogged = empExpenses.reduce((s, e) => s + (Number(e.amount) || 0), 0);
@@ -1990,6 +2001,9 @@
       const unsettledOnClient = empExpenses.filter(e => !e.is_settled).reduce((s, e) => s + (Number(e.amount) || 0), 0);
 
       const balanceDiff = custodyGiven - totalExpensesLogged;
+      const empPeriodText = (state.employeeStatementDateFrom || state.employeeStatementDateTo)
+        ? `${state.employeeStatementDateFrom || "Start"} to ${state.employeeStatementDateTo || "Present"}`
+        : "All Dates";
 
       return `
         <div class="space-y-6">
@@ -2009,6 +2023,15 @@
                   ${targetUser?.full_name || ""}
                 </span>
               `}
+              <label class="text-xs font-bold text-slate-600">From:</label>
+              <input id="empStmtDateFromInput" type="date" value="${state.employeeStatementDateFrom}" class="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white" />
+              <label class="text-xs font-bold text-slate-600">To:</label>
+              <input id="empStmtDateToInput" type="date" value="${state.employeeStatementDateTo}" class="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white" />
+              ${(state.employeeStatementDateFrom || state.employeeStatementDateTo) ? `
+                <button id="clearEmpStmtDateBtn" type="button" class="text-xs font-semibold px-2.5 py-1.5 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50">
+                  Reset
+                </button>
+              ` : ""}
             </div>
             <button type="button" onclick="window.print()" class="px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 transition">
               Print / Save PDF
@@ -2018,9 +2041,9 @@
           <div class="print-only-report bg-white py-4 space-y-5">
             <div class="flex items-start justify-between border-b-2 border-slate-900 pb-3">
               <div>
-                <p class="text-xs font-bold uppercase text-slate-600">El Adl Accounting Office — Employee Statement</p>
+                <p class="text-xs font-bold uppercase text-slate-600">El Adl Accounting Office — Detailed Employee Statement</p>
                 <h2 class="text-xl font-bold text-slate-900 mt-1">${targetUser?.full_name || ""}</h2>
-                <p class="text-xs text-slate-500">Role: ${targetUser?.role || ""} • Date: ${new Date().toISOString().slice(0, 10)}</p>
+                <p class="text-xs text-slate-500">Period: <strong>${empPeriodText}</strong> • Printed: ${new Date().toISOString().slice(0, 10)}</p>
               </div>
               <div class="text-right text-xs">
                 <p class="text-slate-500">${balanceDiff >= 0 ? "Remaining Custody With Employee" : "Due to Employee (Office Owes)"}</p>
@@ -2030,11 +2053,11 @@
 
             <div class="grid grid-cols-3 gap-4 text-xs py-2 border-b border-slate-300">
               <div>
-                <p class="text-slate-500 font-semibold">Custody Received</p>
+                <p class="text-slate-500 font-semibold">Custody Taken (${empPeriodText})</p>
                 <p class="text-base font-bold text-slate-900">${custodyGiven.toLocaleString()} EGP</p>
               </div>
               <div>
-                <p class="text-slate-500 font-semibold">Total Expenses Spent</p>
+                <p class="text-slate-500 font-semibold">Expenses Spent (${empPeriodText})</p>
                 <p class="text-base font-bold text-slate-900">${totalExpensesLogged.toLocaleString()} EGP</p>
               </div>
               <div>
@@ -2044,7 +2067,32 @@
             </div>
 
             <div>
-              <h3 class="text-xs font-bold uppercase text-slate-800 mb-2">Detailed Expenses (What, Why, Where & Client)</h3>
+              <h3 class="text-xs font-bold uppercase text-slate-800 mb-2">1) Custody Taken by Dates (${empCustody.length})</h3>
+              <table class="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr class="border-b-2 border-slate-800 font-bold text-slate-900 uppercase">
+                    <th class="py-1.5 pr-2">#</th>
+                    <th class="py-1.5 pr-2">Date</th>
+                    <th class="py-1.5 pr-2">Notes</th>
+                    <th class="py-1.5 text-right">Amount Taken</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-200">
+                  ${empCustody.map((c, i) => `
+                    <tr>
+                      <td class="py-2 pr-2 font-bold">${i + 1}</td>
+                      <td class="py-2 pr-2">${c.custody_date || ""}</td>
+                      <td class="py-2 pr-2">${c.notes || "—"}</td>
+                      <td class="py-2 text-right font-bold">${Number(c.amount || 0).toLocaleString()} EGP</td>
+                    </tr>
+                  `).join("")}
+                  ${empCustody.length === 0 ? `<tr><td colspan="4" class="py-3 text-center text-slate-500">No custody entries in this period.</td></tr>` : ""}
+                </tbody>
+              </table>
+            </div>
+
+            <div>
+              <h3 class="text-xs font-bold uppercase text-slate-800 mb-2">2) Expenses Spent by Dates (${empExpenses.length})</h3>
               <table class="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr class="border-b-2 border-slate-800 font-bold text-slate-900 uppercase">
@@ -2052,9 +2100,9 @@
                     <th class="py-1.5 pr-2">Date</th>
                     <th class="py-1.5 pr-2">Client / Company</th>
                     <th class="py-1.5 pr-2">Type</th>
-                    <th class="py-1.5 pr-2">Details (Why / Where)</th>
+                    <th class="py-1.5 pr-2">Details</th>
                     <th class="py-1.5 pr-2">Status</th>
-                    <th class="py-1.5 text-right">Amount</th>
+                    <th class="py-1.5 text-right">Amount Spent</th>
                   </tr>
                 </thead>
                 <tbody class="divide-y divide-slate-200">
@@ -2069,6 +2117,7 @@
                       <td class="py-2 text-right font-bold">${Number(ex.amount || 0).toLocaleString()} EGP</td>
                     </tr>
                   `).join("")}
+                  ${empExpenses.length === 0 ? `<tr><td colspan="7" class="py-3 text-center text-slate-500">No expenses in this period.</td></tr>` : ""}
                 </tbody>
               </table>
             </div>
@@ -2076,12 +2125,12 @@
 
           <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 screen-only-control">
             <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
-              <p class="text-xs font-semibold text-slate-500 uppercase">Custody Given to Employee</p>
+              <p class="text-xs font-semibold text-slate-500 uppercase">Custody Taken (${empPeriodText})</p>
               <p class="text-2xl font-bold text-slate-900 mt-1">${custodyGiven.toLocaleString()} EGP</p>
               <p class="text-xs text-slate-400 mt-1">Recorded by Full Access or Reviewer</p>
             </div>
             <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
-              <p class="text-xs font-semibold text-slate-500 uppercase">Expenses Logged by Employee</p>
+              <p class="text-xs font-semibold text-slate-500 uppercase">Expenses Spent (${empPeriodText})</p>
               <p class="text-2xl font-bold text-slate-900 mt-1">${totalExpensesLogged.toLocaleString()} EGP</p>
               <p class="text-xs text-slate-500 mt-1">
                 Unsettled on client: ${unsettledOnClient.toLocaleString()} • Settled on client: ${settledByClient.toLocaleString()}
@@ -2097,7 +2146,7 @@
                 ${balanceDiff.toLocaleString()} EGP
               </p>
               <p class="text-xs mt-1 ${balanceDiff >= 0 ? "text-indigo-700" : "text-amber-800"}">
-                Custody ${custodyGiven.toLocaleString()} − Expenses ${totalExpensesLogged.toLocaleString()}
+                Taken ${custodyGiven.toLocaleString()} − Spent ${totalExpensesLogged.toLocaleString()}
               </p>
             </div>
           </div>
@@ -2139,7 +2188,7 @@
 
             <div class="${canCustody ? "lg:col-span-8" : "lg:col-span-12"} space-y-6">
               <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
-                <h3 class="text-base font-bold text-slate-900 mb-3">Custody Received (${empCustody.length})</h3>
+                <h3 class="text-base font-bold text-slate-900 mb-3">Custody Taken (${empCustody.length})</h3>
                 <div class="overflow-x-auto">
                   <table class="w-full text-left border-collapse">
                     <thead>
@@ -2157,14 +2206,14 @@
                           <td class="py-2.5 text-right font-bold text-slate-900">${Number(c.amount || 0).toLocaleString()} EGP</td>
                         </tr>
                       `).join("")}
-                      ${empCustody.length === 0 ? `<tr><td colspan="3" class="py-4 text-center text-slate-400">No custody entries recorded yet.</td></tr>` : ""}
+                      ${empCustody.length === 0 ? `<tr><td colspan="3" class="py-4 text-center text-slate-400">No custody entries recorded for this selection.</td></tr>` : ""}
                     </tbody>
                   </table>
                 </div>
               </div>
 
               <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
-                <h3 class="text-base font-bold text-slate-900 mb-3">Employee Expenses & Client Settlement (${empExpenses.length})</h3>
+                <h3 class="text-base font-bold text-slate-900 mb-3">Expenses Spent & Client Settlement (${empExpenses.length})</h3>
                 <div class="overflow-x-auto">
                   <table class="w-full text-left border-collapse">
                     <thead>
@@ -2194,7 +2243,7 @@
                           <td class="py-2.5 text-right font-bold text-slate-900">${Number(ex.amount || 0).toLocaleString()} EGP</td>
                         </tr>
                       `).join("")}
-                      ${empExpenses.length === 0 ? `<tr><td colspan="5" class="py-4 text-center text-slate-400">No expenses logged by this employee.</td></tr>` : ""}
+                      ${empExpenses.length === 0 ? `<tr><td colspan="5" class="py-4 text-center text-slate-400">No expenses logged for this selection.</td></tr>` : ""}
                     </tbody>
                   </table>
                 </div>
@@ -2229,9 +2278,19 @@
       }
 
       const allClientExpenses = state.expenses.filter(e => String(e.client_id) === String(client.id));
-      const cExpenses = allClientExpenses.filter(e =>
+      const dateFilteredClientExpenses = allClientExpenses.filter(e =>
         isWithinDateRange(e.expense_date, state.statementDateFrom, state.statementDateTo)
       );
+
+      const cExpenses = state.statementEmployeeFilter !== "ALL"
+        ? dateFilteredClientExpenses.filter(e => String(e.employee_id) === String(state.statementEmployeeFilter))
+        : dateFilteredClientExpenses;
+
+      const selectedEmpName = state.statementEmployeeFilter !== "ALL"
+        ? getUserName(state.statementEmployeeFilter)
+        : "All Employees";
+
+      const filteredEmployeeTotal = cExpenses.reduce((s, x) => s + (Number(x.amount) || 0), 0);
 
       const clientReceipts = cExpenses.filter(e => Boolean(extractReceiptUrl(e)));
 
@@ -2264,18 +2323,26 @@
                 type="text"
                 value="${state.statementSearchQuery}"
                 placeholder="Search company name or code..."
-                class="w-full sm:w-56 rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-slate-900"
+                class="w-full sm:w-52 rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-slate-900"
               />
               <select id="statementClientSelect" class="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold bg-white">
                 ${matchingClients.map(c => `<option value="${c.id}" ${String(c.id) === String(client.id) ? "selected" : ""}>${c.client_code} - ${c.company_name}</option>`).join("")}
+              </select>
+              <select id="statementEmployeeSelect" class="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold bg-white">
+                <option value="ALL" ${state.statementEmployeeFilter === "ALL" ? "selected" : ""}>All Employees</option>
+                ${state.users.map(u => `
+                  <option value="${u.id}" ${String(state.statementEmployeeFilter) === String(u.id) ? "selected" : ""}>
+                    ${u.full_name}
+                  </option>
+                `).join("")}
               </select>
               <label class="text-xs font-bold text-slate-600">From:</label>
               <input id="statementDateFromInput" type="date" value="${state.statementDateFrom}" class="rounded-lg border border-slate-300 px-2.5 py-2 text-xs bg-white" />
               <label class="text-xs font-bold text-slate-600">To:</label>
               <input id="statementDateToInput" type="date" value="${state.statementDateTo}" class="rounded-lg border border-slate-300 px-2.5 py-2 text-xs bg-white" />
-              ${(state.statementDateFrom || state.statementDateTo) ? `
+              ${(state.statementDateFrom || state.statementDateTo || state.statementEmployeeFilter !== "ALL") ? `
                 <button id="clearStatementDateBtn" type="button" class="text-xs font-semibold px-2.5 py-2 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50">
-                  Reset Dates
+                  Reset
                 </button>
               ` : ""}
             </div>
@@ -2302,12 +2369,14 @@
                 <p class="text-xs text-slate-600 mt-0.5">
                   Client Code: <strong>${client.client_code}</strong> • Tax No.: <strong>${client.tax_number || "—"}</strong> • Tax Office: <strong>${client.tax_office || "—"}</strong>
                 </p>
-                <p class="text-xs text-slate-500 mt-0.5">Period: ${periodText}</p>
+                <p class="text-xs text-slate-500 mt-0.5">
+                  Employee Filter: <strong>${selectedEmpName}</strong> • Period: <strong>${periodText}</strong>
+                </p>
               </div>
               <div class="text-right text-xs">
                 <p class="text-slate-500">Issue Date: ${new Date().toISOString().slice(0, 10)}</p>
-                <p class="text-slate-600 font-semibold mt-1">Remaining Balance</p>
-                <p class="text-xl font-bold text-slate-900">${(full ? remainingAmount : grandTotal).toLocaleString()} EGP</p>
+                <p class="text-slate-600 font-semibold mt-1">${state.statementEmployeeFilter !== "ALL" ? `${selectedEmpName} Expenses` : "Remaining Balance"}</p>
+                <p class="text-xl font-bold text-slate-900">${(state.statementEmployeeFilter !== "ALL" ? filteredEmployeeTotal : (full ? remainingAmount : grandTotal)).toLocaleString()} EGP</p>
               </div>
             </div>
 
@@ -2317,8 +2386,8 @@
                 <p class="text-sm font-bold text-slate-900">${officeFees.toLocaleString()} EGP</p>
               </div>
               <div>
-                <p class="text-slate-500 font-semibold">Unsettled Expenses</p>
-                <p class="text-sm font-bold text-slate-900">${openExpensesTotal.toLocaleString()} EGP</p>
+                <p class="text-slate-500 font-semibold">${state.statementEmployeeFilter !== "ALL" ? `${selectedEmpName} Total` : "Unsettled Expenses"}</p>
+                <p class="text-sm font-bold text-slate-900">${(state.statementEmployeeFilter !== "ALL" ? filteredEmployeeTotal : openExpensesTotal).toLocaleString()} EGP</p>
               </div>
               <div>
                 <p class="text-slate-500 font-semibold">Paid Amount</p>
@@ -2331,7 +2400,7 @@
             </div>
 
             <div>
-              <h3 class="text-xs font-bold uppercase text-slate-900 mb-2">Expenses</h3>
+              <h3 class="text-xs font-bold uppercase text-slate-900 mb-2">Expenses (${selectedEmpName})</h3>
               <table class="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr class="border-b border-slate-800 font-bold text-slate-900 uppercase">
@@ -2356,7 +2425,7 @@
                       <td class="py-2 text-right font-bold">${Number(ex.amount || 0).toLocaleString()} EGP</td>
                     </tr>
                   `).join("")}
-                  ${cExpenses.length === 0 ? `<tr><td colspan="7" class="py-3 text-center text-slate-500">No expenses in this period.</td></tr>` : ""}
+                  ${cExpenses.length === 0 ? `<tr><td colspan="7" class="py-3 text-center text-slate-500">No expenses for this selection.</td></tr>` : ""}
                 </tbody>
               </table>
             </div>
@@ -2408,6 +2477,9 @@
                 <p class="text-xs text-slate-500">Grand Total (Fees + Unsettled Expenses)</p>
                 <p class="text-2xl font-bold text-slate-900">${grandTotal.toLocaleString()} EGP</p>
                 <p class="text-xs text-emerald-700 font-semibold mt-0.5">Settled Expenses: ${settledExpensesTotal.toLocaleString()} EGP</p>
+                ${state.statementEmployeeFilter !== "ALL" ? `
+                  <p class="text-xs text-indigo-700 font-bold mt-1">${selectedEmpName} Spent: ${filteredEmployeeTotal.toLocaleString()} EGP</p>
+                ` : ""}
               </div>
             </div>
 
@@ -2423,8 +2495,8 @@
                 ` : ""}
               </div>
               <div class="p-4 rounded-xl bg-slate-50 border border-slate-200">
-                <p class="text-xs font-semibold text-slate-500">Unsettled Client Expenses</p>
-                <p class="text-lg font-bold text-slate-900 mt-1">${openExpensesTotal.toLocaleString()} EGP</p>
+                <p class="text-xs font-semibold text-slate-500">${state.statementEmployeeFilter !== "ALL" ? `${selectedEmpName} Total` : "Unsettled Client Expenses"}</p>
+                <p class="text-lg font-bold text-slate-900 mt-1">${(state.statementEmployeeFilter !== "ALL" ? filteredEmployeeTotal : openExpensesTotal).toLocaleString()} EGP</p>
                 <p class="text-xs text-emerald-700 mt-1">Settled: ${settledExpensesTotal.toLocaleString()} EGP</p>
               </div>
               ${full ? `
@@ -2452,7 +2524,7 @@
 
             <div>
               <h3 class="text-sm font-bold text-slate-900 uppercase mb-3">
-                Client Expenses List — Unified Chronological (${cExpenses.length})
+                Client Expenses List — ${selectedEmpName} (${cExpenses.length})
               </h3>
               <div class="overflow-x-auto rounded-xl border border-slate-200">
                 <table class="w-full text-left border-collapse">
@@ -2506,7 +2578,7 @@
                       `;
                     }).join("")}
                     ${cExpenses.length === 0 ? `
-                      <tr><td colspan="6" class="py-5 text-center text-sm text-slate-400">No expenses logged for this client in the selected period.</td></tr>
+                      <tr><td colspan="6" class="py-5 text-center text-sm text-slate-400">No expenses logged for this selection.</td></tr>
                     ` : ""}
                   </tbody>
                 </table>
@@ -3046,6 +3118,31 @@
         });
       }
 
+      const empStmtDateFromInput = document.getElementById("empStmtDateFromInput");
+      if (empStmtDateFromInput) {
+        empStmtDateFromInput.addEventListener("change", (e) => {
+          state.employeeStatementDateFrom = e.target.value;
+          render();
+        });
+      }
+
+      const empStmtDateToInput = document.getElementById("empStmtDateToInput");
+      if (empStmtDateToInput) {
+        empStmtDateToInput.addEventListener("change", (e) => {
+          state.employeeStatementDateTo = e.target.value;
+          render();
+        });
+      }
+
+      const clearEmpStmtDateBtn = document.getElementById("clearEmpStmtDateBtn");
+      if (clearEmpStmtDateBtn) {
+        clearEmpStmtDateBtn.addEventListener("click", () => {
+          state.employeeStatementDateFrom = "";
+          state.employeeStatementDateTo = "";
+          render();
+        });
+      }
+
       const addCustodyForm = document.getElementById("addCustodyForm");
       if (addCustodyForm) {
         addCustodyForm.addEventListener("submit", (e) => {
@@ -3081,6 +3178,14 @@
         });
       }
 
+      const statementEmployeeSelect = document.getElementById("statementEmployeeSelect");
+      if (statementEmployeeSelect) {
+        statementEmployeeSelect.addEventListener("change", (e) => {
+          state.statementEmployeeFilter = e.target.value;
+          render();
+        });
+      }
+
       const statementDateFromInput = document.getElementById("statementDateFromInput");
       if (statementDateFromInput) {
         statementDateFromInput.addEventListener("change", (e) => {
@@ -3102,6 +3207,7 @@
         clearStatementDateBtn.addEventListener("click", () => {
           state.statementDateFrom = "";
           state.statementDateTo = "";
+          state.statementEmployeeFilter = "ALL";
           render();
         });
       }
@@ -3118,6 +3224,7 @@
           const clientReceipts = state.expenses
             .filter(e => String(e.client_id) === String(activeClient.id))
             .filter(e => isWithinDateRange(e.expense_date, state.statementDateFrom, state.statementDateTo))
+            .filter(e => state.statementEmployeeFilter === "ALL" || String(e.employee_id) === String(state.statementEmployeeFilter))
             .filter(e => Boolean(extractReceiptUrl(e)));
           generateCleanReceiptsPdf(activeClient, clientReceipts);
         });
