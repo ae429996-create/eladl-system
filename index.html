@@ -75,7 +75,6 @@
 
     const UI_AR = {
       "El Adl Accounting Office System": "نظام مكتب العدل للمحاسبة والمراجعة",
-      "Cloud Operations, Client Archive, Tasks & Financials": "إدارة العمليات، أرشيف العملاء، المهام والحسابات",
       "Sign in with your assigned username & password": "سجل الدخول باسم المستخدم وكلمة المرور",
       "Username": "اسم المستخدم",
       "Password": "كلمة المرور",
@@ -136,6 +135,7 @@
       statementSearchQuery: "",
       statementEmployeeFilter: "ALL",
       expenseClientSearch: "",
+      expenseEmployeeSearch: "",
       expenseDateFrom: "",
       expenseDateTo: "",
       statementDateFrom: "",
@@ -144,9 +144,18 @@
       employeeStatementDateTo: "",
       selectedEmployeeStatementId: "",
       taskEmployeeFilter: "ALL",
+      taskEmployeeSearch: "",
       taskStageFilter: "ALL",
       selectedArchiveClientId: "",
       selectedStatementClientId: "",
+      editingDocId: null,
+      editDocForm: {
+        doc_title: "",
+        doc_category: "Tax & Legal",
+        file_url: "",
+        issue_date: "",
+        expiry_date: ""
+      },
       editingClientId: null,
       editClientForm: {
         client_code: "",
@@ -187,7 +196,14 @@
         paid_amount: 0,
         notes: ""
       },
-      newDoc: { client_id: "", doc_title: "", doc_category: "Tax & Legal", file_url: "" },
+      newDoc: {
+        client_id: "",
+        doc_title: "",
+        doc_category: "Tax & Legal",
+        file_url: "",
+        issue_date: new Date().toISOString().slice(0, 10),
+        expiry_date: ""
+      },
       newTask: { client_id: "", assigned_to: "", title: "", details: "", drive_url: "", stage: "Not Started", due_date: "" },
       newExpense: {
         client_id: "",
@@ -267,6 +283,91 @@
         state.notice = null;
         render();
       }, 5000);
+    }
+
+    function parseDocMeta(rawCategory) {
+      const text = String(rawCategory || "");
+      const issueMatch = text.match(/\[ISSUE:([^\]]*)\]/i);
+      const expiryMatch = text.match(/\[EXPIRY:([^\]]*)\]/i);
+      const cleanCategory = text
+        .replace(/\[ISSUE:[^\]]*\]/gi, "")
+        .replace(/\[EXPIRY:[^\]]*\]/gi, "")
+        .trim() || "General";
+
+      return {
+        category: cleanCategory,
+        issue_date: issueMatch ? issueMatch[1].trim() : "",
+        expiry_date: expiryMatch ? expiryMatch[1].trim() : ""
+      };
+    }
+
+    function buildDocCategoryWithDates(category, issueDate, expiryDate) {
+      const cleanCat = (category || "General").trim() || "General";
+      const issuePart = (issueDate || "").trim() ? `[ISSUE:${(issueDate || "").trim()}]` : "";
+      const expiryPart = (expiryDate || "").trim() ? `[EXPIRY:${(expiryDate || "").trim()}]` : "";
+      return [cleanCat, issuePart, expiryPart].filter(Boolean).join(" ");
+    }
+
+    function getDaysUntilExpiry(expiryDateStr) {
+      if (!expiryDateStr) return null;
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      const exp = new Date(String(expiryDateStr).slice(0, 10) + "T00:00:00");
+      if (Number.isNaN(exp.getTime())) return null;
+      return Math.round((exp.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+    }
+
+    function getDocExpiryStatus(expiryDateStr) {
+      const days = getDaysUntilExpiry(expiryDateStr);
+      if (days === null) return null;
+      const isAr = state.lang === "ar";
+      if (days < 0) {
+        return {
+          level: "expired",
+          days,
+          badgeClass: "bg-red-100 text-red-800 border-red-200",
+          label: isAr ? `منتهي منذ ${Math.abs(days)} يوم` : `Expired (${Math.abs(days)}d ago)`
+        };
+      }
+      if (days <= 14) {
+        return {
+          level: "two_weeks",
+          days,
+          badgeClass: "bg-orange-100 text-orange-800 border-orange-200",
+          label: isAr ? `ينتهي خلال أسبوعين (${days} يوم)` : `Due in ≤ 2 weeks (${days}d)`
+        };
+      }
+      if (days <= 30) {
+        return {
+          level: "one_month",
+          days,
+          badgeClass: "bg-amber-100 text-amber-800 border-amber-200",
+          label: isAr ? `ينتهي خلال شهر (${days} يوم)` : `Due in ≤ 1 month (${days}d)`
+        };
+      }
+      return {
+        level: "valid",
+        days,
+        badgeClass: "bg-emerald-50 text-emerald-700 border-emerald-200",
+        label: isAr ? `ساري (متبقي ${days} يوم)` : `Valid (${days}d left)`
+      };
+    }
+
+    function getExpiringDocumentAlerts() {
+      return state.documents
+        .map(doc => {
+          const meta = parseDocMeta(doc.doc_category);
+          const status = getDocExpiryStatus(meta.expiry_date);
+          if (!status || status.level === "valid") return null;
+          return {
+            doc,
+            client: getClientById(doc.client_id),
+            meta,
+            status
+          };
+        })
+        .filter(Boolean)
+        .sort((a, b) => a.status.days - b.status.days);
     }
 
     function getClientPaidTotal(client) {
@@ -442,6 +543,17 @@
         (client.company_name || "").toLowerCase().includes(q) ||
         (client.tax_number || "").toLowerCase().includes(q) ||
         (client.tax_office || "").toLowerCase().includes(q)
+      );
+    }
+
+    function matchesEmployeeQuery(userId, query) {
+      const q = (query || "").trim().toLowerCase();
+      if (!q) return true;
+      const u = state.users.find(x => String(x.id) === String(userId));
+      if (!u) return false;
+      return (
+        (u.full_name || "").toLowerCase().includes(q) ||
+        (u.username || "").toLowerCase().includes(q)
       );
     }
 
@@ -941,7 +1053,7 @@
       if (error) {
         return showNotice(error.message, "error");
       }
-      showNotice(nextSettled ? "Expense settled on client." : "Expense reopened as unsettled.");
+      showNotice(nextSettled ? (state.lang === "ar" ? "تم تسوية المصروف." : "Expense settled.") : (state.lang === "ar" ? "تم فك تسوية المصروف." : "Expense unsettled."));
       await loadAllData();
     }
 
@@ -949,7 +1061,7 @@
       if (!isFullAccess()) return showNotice("Only Adel Diab (Full Access) can settle client expenses.", "error");
       const targetExpenses = state.expenses.filter(e => String(e.client_id) === String(clientId) && !e.is_settled);
       if (targetExpenses.length === 0) {
-        return showNotice("All expenses for this client are already settled.");
+        return showNotice(state.lang === "ar" ? "لا توجد مصروفات غير مسواة لهذا العميل." : "All expenses for this client are already settled.");
       }
       const { error } = await db
         .from("client_expenses")
@@ -958,7 +1070,24 @@
       if (error) {
         return showNotice(error.message, "error");
       }
-      showNotice(`Settled ${targetExpenses.length} expense(s) for client.`);
+      showNotice(state.lang === "ar" ? `تمت تسوية ${targetExpenses.length} مصروف للعميل.` : `Settled ${targetExpenses.length} expense(s) for client.`);
+      await loadAllData();
+    }
+
+    async function handleUnsettleAllClientExpenses(clientId) {
+      if (!isFullAccess()) return showNotice("Only Adel Diab (Full Access) can undo settlement.", "error");
+      const settledList = state.expenses.filter(e => String(e.client_id) === String(clientId) && e.is_settled);
+      if (settledList.length === 0) {
+        return showNotice(state.lang === "ar" ? "لا توجد مصروفات مسواة للتراجع عنها." : "No settled expenses to undo.");
+      }
+      const { error } = await db
+        .from("client_expenses")
+        .update({ is_settled: false })
+        .eq("client_id", clientId);
+      if (error) {
+        return showNotice(error.message, "error");
+      }
+      showNotice(state.lang === "ar" ? `تم التراجع عن تسوية ${settledList.length} مصروف.` : `Reverted settlement on ${settledList.length} expense(s).`);
       await loadAllData();
     }
 
@@ -1002,16 +1131,73 @@
       if (!d.client_id || !d.doc_title.trim() || !d.file_url.trim()) {
         return showNotice("Please select a client, document title, and Google Drive link.", "error");
       }
+      const packedCategory = buildDocCategoryWithDates(d.doc_category, d.issue_date, d.expiry_date);
       const { error } = await db.from("client_documents").insert([{
         client_id: d.client_id,
         doc_title: d.doc_title.trim(),
-        doc_category: d.doc_category.trim() || "General",
+        doc_category: packedCategory,
         file_url: d.file_url.trim(),
         uploaded_by: state.currentUser ? state.currentUser.id : null
       }]);
       if (error) return showNotice(error.message, "error");
-      state.newDoc = { client_id: d.client_id, doc_title: "", doc_category: "Tax & Legal", file_url: "" };
-      showNotice("Document link archived successfully.");
+      state.newDoc = {
+        client_id: d.client_id,
+        doc_title: "",
+        doc_category: d.doc_category || "Tax & Legal",
+        file_url: "",
+        issue_date: new Date().toISOString().slice(0, 10),
+        expiry_date: ""
+      };
+      showNotice(state.lang === "ar" ? "تم حفظ المستند في الأرشيف." : "Document link archived successfully.");
+      await loadAllData();
+    }
+
+    function startEditDoc(docId) {
+      const doc = state.documents.find(x => String(x.id) === String(docId));
+      if (!doc) return;
+      const meta = parseDocMeta(doc.doc_category);
+      state.editingDocId = doc.id;
+      state.editDocForm = {
+        doc_title: doc.doc_title || "",
+        doc_category: meta.category,
+        file_url: doc.file_url || "",
+        issue_date: meta.issue_date || "",
+        expiry_date: meta.expiry_date || ""
+      };
+      render();
+    }
+
+    async function handleSaveEditDoc(e) {
+      e.preventDefault();
+      if (!state.editingDocId) return;
+      const f = state.editDocForm;
+      if (!f.doc_title.trim() || !f.file_url.trim()) {
+        return showNotice(state.lang === "ar" ? "عنوان المستند ورابط الملف مطلوبان." : "Document title and file link are required.", "error");
+      }
+      const packedCategory = buildDocCategoryWithDates(f.doc_category, f.issue_date, f.expiry_date);
+      const { error } = await db.from("client_documents").update({
+        doc_title: f.doc_title.trim(),
+        doc_category: packedCategory,
+        file_url: f.file_url.trim(),
+        uploaded_by: state.currentUser ? state.currentUser.id : null
+      }).eq("id", state.editingDocId);
+
+      if (error) return showNotice(error.message, "error");
+      state.editingDocId = null;
+      showNotice(state.lang === "ar" ? "تم تحديث المستند وتجديد صلاحيته." : "Document updated and renewed.");
+      await loadAllData();
+    }
+
+    async function handleDeleteDoc(docId) {
+      const doc = state.documents.find(x => String(x.id) === String(docId));
+      if (!doc) return;
+      const ok = confirm(state.lang === "ar" ? `حذف المستند "${doc.doc_title}"؟` : `Delete document "${doc.doc_title}"?`);
+      if (!ok) return;
+
+      const { error } = await db.from("client_documents").delete().eq("id", docId);
+      if (error) return showNotice(error.message, "error");
+      if (String(state.editingDocId) === String(docId)) state.editingDocId = null;
+      showNotice(state.lang === "ar" ? "تم حذف المستند." : "Document deleted.");
       await loadAllData();
     }
 
@@ -1640,6 +1826,7 @@
 
       const myExpenses = state.expenses.filter(e => String(e.employee_id) === String(state.currentUser?.id));
       const myOpenExpenses = myExpenses.filter(e => !e.is_settled).reduce((s, x) => s + (Number(x.amount) || 0), 0);
+      const expiryAlerts = getExpiringDocumentAlerts();
 
       return `
         <div class="space-y-6">
@@ -1687,6 +1874,31 @@
             </div>
           </div>
 
+          ${expiryAlerts.length > 0 ? `
+            <div class="bg-amber-50/70 rounded-xl border border-amber-200 p-4 space-y-2.5">
+              <div class="flex items-center justify-between gap-2">
+                <h2 class="text-xs font-extrabold text-amber-900">
+                  ${isAr ? `تنبيهات صلاحية مستندات العملاء (${expiryAlerts.length})` : `Client Document Expiry Alerts (${expiryAlerts.length})`}
+                </h2>
+                <button type="button" data-tab="archive" class="nav-btn text-xs font-bold text-amber-900 underline">
+                  ${isAr ? "فتح الأرشيف" : "Open Archive"}
+                </button>
+              </div>
+              <div class="divide-y divide-amber-200/60 text-xs">
+                ${expiryAlerts.slice(0, 6).map(item => `
+                  <div class="py-1.5 flex items-center justify-between gap-2 flex-wrap">
+                    <div>
+                      <strong class="text-slate-900">${item.client ? `${item.client.client_code} - ${item.client.company_name}` : "—"}</strong>
+                      <span class="text-slate-700 mx-1">• ${item.doc.doc_title}</span>
+                      <span class="text-slate-500">(${isAr ? "انتهاء:" : "Exp:"} ${item.meta.expiry_date})</span>
+                    </div>
+                    <span class="font-bold px-2 py-0.5 rounded border ${item.status.badgeClass}">${item.status.label}</span>
+                  </div>
+                `).join("")}
+              </div>
+            </div>
+          ` : ""}
+
           ${renderStageCounters(visibleTasks, full ? (isAr ? "مراحل المكتب" : "Office Stages") : (state.currentUser?.full_name || ""), "tasks")}
 
           <div class="bg-white rounded-xl border border-slate-200 p-4">
@@ -1716,9 +1928,31 @@
         ? state.documents.filter(d => String(d.client_id) === String(activeClient.id))
         : [];
       const isEditingClient = activeClient && String(state.editingClientId) === String(activeClient.id);
+      const expiryAlerts = getExpiringDocumentAlerts();
 
       return `
         <div class="space-y-5">
+          ${expiryAlerts.length > 0 ? `
+            <div class="bg-amber-50/80 rounded-xl border border-amber-200 p-3.5 space-y-2">
+              <p class="text-xs font-extrabold text-amber-900">
+                ${isAr ? `تنبيهات انتهاء الصلاحية (${expiryAlerts.length})` : `Expiry Alerts (${expiryAlerts.length})`}
+              </p>
+              <div class="flex flex-wrap gap-2">
+                ${expiryAlerts.map(item => `
+                  <button
+                    type="button"
+                    data-client-id="${item.client ? item.client.id : ""}"
+                    class="select-client-btn text-xs px-2.5 py-1.5 rounded-lg bg-white border border-amber-200 flex items-center gap-2 hover:bg-amber-100/50"
+                  >
+                    <span class="font-bold text-slate-900">${item.client ? item.client.company_name : ""}</span>
+                    <span class="text-slate-600">${item.doc.doc_title}</span>
+                    <span class="text-[11px] font-bold px-1.5 py-0.5 rounded border ${item.status.badgeClass}">${item.status.label}</span>
+                  </button>
+                `).join("")}
+              </div>
+            </div>
+          ` : ""}
+
           <div class="bg-white rounded-xl border border-slate-200 p-3.5 flex flex-wrap items-center justify-between gap-3">
             <div class="flex items-center gap-2.5 flex-1 min-w-[240px]">
               <input
@@ -1741,9 +1975,14 @@
 
           <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
             <div class="lg:col-span-4 bg-white rounded-xl border border-slate-200 overflow-hidden h-fit">
-              <div class="max-h-[420px] overflow-y-auto divide-y divide-slate-100">
+              <div class="max-h-[450px] overflow-y-auto divide-y divide-slate-100">
                 ${filteredClients.map(c => {
                   const selected = activeClient && String(activeClient.id) === String(c.id);
+                  const hasAlert = state.documents.some(d => {
+                    if (String(d.client_id) !== String(c.id)) return false;
+                    const st = getDocExpiryStatus(parseDocMeta(d.doc_category).expiry_date);
+                    return st && st.level !== "valid";
+                  });
                   return `
                     <button
                       data-client-id="${c.id}"
@@ -1751,7 +1990,10 @@
                         selected ? "bg-slate-900 text-white font-bold" : "hover:bg-slate-50 text-slate-800"
                       }"
                     >
-                      <span class="truncate text-sm">${c.company_name}</span>
+                      <span class="truncate text-sm flex items-center gap-1.5">
+                        ${hasAlert ? `<span class="w-2 h-2 rounded-full bg-amber-500 shrink-0"></span>` : ""}
+                        <span class="truncate">${c.company_name}</span>
+                      </span>
                       <span class="text-xs font-extrabold px-2 py-0.5 rounded shrink-0 ${
                         selected ? "bg-white text-slate-900" : "bg-slate-100 text-slate-600"
                       }">${c.client_code}</span>
@@ -1849,28 +2091,80 @@
                   `}
 
                   <div class="pt-2 space-y-3">
-                    <h4 class="text-xs font-extrabold uppercase text-slate-600">${isAr ? `مستندات الدرايف (${clientDocs.length})` : `Drive Documents (${clientDocs.length})`}</h4>
-                    <form id="addDocForm" class="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                    <h4 class="text-xs font-extrabold uppercase text-slate-600">${isAr ? `مستندات العميل (${clientDocs.length})` : `Client Documents (${clientDocs.length})`}</h4>
+
+                    <form id="addDocForm" class="bg-slate-50 p-3 rounded-xl border border-slate-200 grid grid-cols-1 sm:grid-cols-5 gap-2">
                       <input type="hidden" name="client_id" value="${activeClient.id}" />
-                      <input name="doc_title" value="${state.newDoc.doc_title}" placeholder="${isAr ? "عنوان المستند" : "Title"}" class="rounded-lg border border-slate-300 px-3 py-1.5 text-xs bg-white" required />
-                      <input name="doc_category" value="${state.newDoc.doc_category}" placeholder="${isAr ? "تصنيف" : "Category"}" class="rounded-lg border border-slate-300 px-3 py-1.5 text-xs bg-white" />
-                      <input name="file_url" value="${state.newDoc.file_url}" placeholder="${isAr ? "رابط Google Drive" : "Drive link"}" class="rounded-lg border border-slate-300 px-3 py-1.5 text-xs bg-white" required />
+                      <input name="doc_title" value="${state.newDoc.doc_title}" placeholder="${isAr ? "اسم المستند (سجل / بطاقة)" : "Document name"}" class="sm:col-span-2 rounded-lg border border-slate-300 px-3 py-1.5 text-xs bg-white" required />
+                      <input name="doc_category" value="${state.newDoc.doc_category}" placeholder="${isAr ? "النوع" : "Type"}" class="rounded-lg border border-slate-300 px-3 py-1.5 text-xs bg-white" />
+                      <div>
+                        <label class="block text-[10px] font-bold text-slate-500 mb-0.5">${isAr ? "تاريخ الإصدار" : "Issue Date"}</label>
+                        <input name="issue_date" type="date" value="${state.newDoc.issue_date}" class="w-full rounded-lg border border-slate-300 px-2 py-1 text-xs bg-white" />
+                      </div>
+                      <div>
+                        <label class="block text-[10px] font-bold text-slate-500 mb-0.5">${isAr ? "تاريخ الانتهاء" : "Expiry Date"}</label>
+                        <input name="expiry_date" type="date" value="${state.newDoc.expiry_date}" class="w-full rounded-lg border border-slate-300 px-2 py-1 text-xs bg-white" />
+                      </div>
+                      <input name="file_url" value="${state.newDoc.file_url}" placeholder="${isAr ? "رابط Google Drive أو الملف" : "Google Drive / File URL"}" class="sm:col-span-4 rounded-lg border border-slate-300 px-3 py-1.5 text-xs bg-white" required />
                       <button type="submit" class="py-1.5 px-3 rounded-lg bg-slate-900 text-white text-xs font-bold hover:bg-slate-800">
-                        ${isAr ? "+ إضافة" : "+ Add"}
+                        ${isAr ? "+ إضافة مستند" : "+ Add Doc"}
                       </button>
                     </form>
-                    <div class="divide-y divide-slate-100 border border-slate-100 rounded-xl px-3">
-                      ${clientDocs.map(doc => `
-                        <div class="py-2 flex items-center justify-between gap-3">
-                          <div class="min-w-0">
-                            <p class="text-xs font-bold text-slate-800 truncate">${doc.doc_title}</p>
-                            <p class="text-[11px] text-slate-400">${doc.doc_category || "General"} • ${getUserName(doc.uploaded_by)}</p>
-                          </div>
-                          <a href="${doc.file_url}" target="_blank" rel="noopener noreferrer" class="text-xs font-bold px-2.5 py-1 rounded border border-slate-300 text-slate-700 hover:bg-slate-50 shrink-0">
-                            Drive
-                          </a>
+
+                    ${state.editingDocId ? `
+                      <form id="editDocForm" class="bg-indigo-50/70 p-3.5 rounded-xl border border-indigo-200 grid grid-cols-1 sm:grid-cols-5 gap-2">
+                        <div class="sm:col-span-5 text-xs font-extrabold text-indigo-900">
+                          ${isAr ? "تحديث / تجديد مستند:" : "Update / Renew Document:"}
                         </div>
-                      `).join("")}
+                        <input name="doc_title" value="${state.editDocForm.doc_title}" placeholder="${isAr ? "اسم المستند" : "Title"}" class="sm:col-span-2 rounded-lg border border-slate-300 px-3 py-1.5 text-xs bg-white" required />
+                        <input name="doc_category" value="${state.editDocForm.doc_category}" placeholder="${isAr ? "النوع" : "Category"}" class="rounded-lg border border-slate-300 px-3 py-1.5 text-xs bg-white" />
+                        <div>
+                          <label class="block text-[10px] font-bold text-slate-600 mb-0.5">${isAr ? "تاريخ الإصدار" : "Issue Date"}</label>
+                          <input name="issue_date" type="date" value="${state.editDocForm.issue_date}" class="w-full rounded-lg border border-slate-300 px-2 py-1 text-xs bg-white" />
+                        </div>
+                        <div>
+                          <label class="block text-[10px] font-bold text-slate-600 mb-0.5">${isAr ? "تاريخ الانتهاء" : "Expiry Date"}</label>
+                          <input name="expiry_date" type="date" value="${state.editDocForm.expiry_date}" class="w-full rounded-lg border border-slate-300 px-2 py-1 text-xs bg-white" />
+                        </div>
+                        <input name="file_url" value="${state.editDocForm.file_url}" placeholder="${isAr ? "الرابط الجديد" : "New URL"}" class="sm:col-span-3 rounded-lg border border-slate-300 px-3 py-1.5 text-xs bg-white" required />
+                        <div class="sm:col-span-2 flex items-center gap-2 justify-end">
+                          <button type="submit" class="px-3.5 py-1.5 rounded-lg bg-indigo-700 text-white text-xs font-bold hover:bg-indigo-800">${isAr ? "حفظ التحديث" : "Save Update"}</button>
+                          <button type="button" id="cancelEditDocBtn" class="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs font-bold">${isAr ? "إلغاء" : "Cancel"}</button>
+                        </div>
+                      </form>
+                    ` : ""}
+
+                    <div class="divide-y divide-slate-100 border border-slate-100 rounded-xl px-3">
+                      ${clientDocs.map(doc => {
+                        const meta = parseDocMeta(doc.doc_category);
+                        const expStatus = getDocExpiryStatus(meta.expiry_date);
+                        return `
+                          <div class="py-2.5 flex items-center justify-between gap-3 flex-wrap">
+                            <div class="min-w-0">
+                              <div class="flex items-center gap-2 flex-wrap">
+                                <p class="text-xs font-bold text-slate-900">${doc.doc_title}</p>
+                                ${expStatus ? `<span class="text-[11px] font-bold px-2 py-0.5 rounded border ${expStatus.badgeClass}">${expStatus.label}</span>` : ""}
+                              </div>
+                              <p class="text-[11px] text-slate-500 mt-0.5">
+                                ${meta.category}
+                                ${meta.issue_date ? ` • ${isAr ? "إصدار:" : "Issued:"} ${meta.issue_date}` : ""}
+                                ${meta.expiry_date ? ` • ${isAr ? "انتهاء:" : "Expires:"} ${meta.expiry_date}` : ""}
+                              </p>
+                            </div>
+                            <div class="flex items-center gap-1.5 shrink-0">
+                              <a href="${doc.file_url}" target="_blank" rel="noopener noreferrer" class="text-xs font-bold px-2.5 py-1 rounded border border-slate-300 text-slate-700 hover:bg-slate-50">
+                                Drive
+                              </a>
+                              <button type="button" data-doc-id="${doc.id}" class="edit-doc-btn text-xs font-bold px-2.5 py-1 rounded border border-indigo-200 text-indigo-700 hover:bg-indigo-50">
+                                ${isAr ? "تحديث" : "Update"}
+                              </button>
+                              <button type="button" data-doc-id="${doc.id}" class="delete-doc-btn text-xs font-bold px-2.5 py-1 rounded border border-red-200 text-red-700 hover:bg-red-50">
+                                ${isAr ? "حذف" : "Delete"}
+                              </button>
+                            </div>
+                          </div>
+                        `;
+                      }).join("")}
                       ${clientDocs.length === 0 ? `<p class="py-3 text-xs text-slate-400 text-center">${isAr ? "لا توجد مستندات." : "No documents."}</p>` : ""}
                     </div>
                   </div>
@@ -1889,8 +2183,11 @@
         ? state.tasks
         : state.tasks.filter(t => String(t.assigned_to) === String(state.currentUser?.id));
 
-      const employeeScopedTasks = full && state.taskEmployeeFilter !== "ALL"
-        ? baseTasks.filter(t => String(t.assigned_to) === String(state.taskEmployeeFilter))
+      const employeeScopedTasks = full
+        ? baseTasks.filter(t =>
+            (state.taskEmployeeFilter === "ALL" || String(t.assigned_to) === String(state.taskEmployeeFilter)) &&
+            matchesEmployeeQuery(t.assigned_to, state.taskEmployeeSearch)
+          )
         : baseTasks;
 
       const list = state.taskStageFilter === "ALL"
@@ -1898,18 +2195,30 @@
         : employeeScopedTasks.filter(t => t.stage === state.taskStageFilter);
 
       const counterScopeLabel = full
-        ? (state.taskEmployeeFilter === "ALL" ? (isAr ? "المراحل" : "Stages") : `${getUserName(state.taskEmployeeFilter)}`)
+        ? (state.taskEmployeeSearch.trim()
+            ? `${isAr ? "بحث موظف:" : "Staff:"} ${state.taskEmployeeSearch.trim()}`
+            : (state.taskEmployeeFilter === "ALL" ? (isAr ? "المراحل" : "Stages") : `${getUserName(state.taskEmployeeFilter)}`))
         : `${state.currentUser?.full_name || ""}`;
 
       return `
         <div class="space-y-5">
           <div class="bg-white rounded-xl border border-slate-200 p-3.5 flex flex-wrap items-center justify-between gap-3 no-print">
-            <div class="flex items-center gap-2">
+            <div class="flex items-center gap-2 flex-wrap flex-1">
               ${full ? `
+                <input
+                  id="taskEmployeeSearchInput"
+                  type="text"
+                  value="${state.taskEmployeeSearch}"
+                  placeholder="${isAr ? "بحث باسم الموظف..." : "Search employee name..."}"
+                  class="w-48 rounded-xl border border-slate-300 px-3 py-1.5 text-xs bg-slate-50 focus:bg-white"
+                />
                 <select id="taskEmployeeFilterSelect" class="rounded-xl border border-slate-300 px-3 py-1.5 text-xs font-bold bg-white">
                   <option value="ALL" ${state.taskEmployeeFilter === "ALL" ? "selected" : ""}>${t("All Employees")}</option>
                   ${state.users.map(u => `<option value="${u.id}" ${String(state.taskEmployeeFilter) === String(u.id) ? "selected" : ""}>${u.full_name}</option>`).join("")}
                 </select>
+                ${(state.taskEmployeeSearch.trim() || state.taskEmployeeFilter !== "ALL") ? `
+                  <button id="clearTaskEmployeeFilterBtn" type="button" class="text-xs font-bold px-2.5 py-1 rounded-lg border border-slate-300">${t("Reset")}</button>
+                ` : ""}
               ` : ""}
               <span class="text-xs font-bold px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700">${list.length}</span>
             </div>
@@ -2031,13 +2340,25 @@
         isWithinDateRange(ex.expense_date, state.expenseDateFrom, state.expenseDateTo)
       );
 
-      const visibleExpenses = state.expenseClientSearch.trim()
+      const clientFilteredExpenses = state.expenseClientSearch.trim()
         ? dateFilteredExpenses.filter(ex => matchingExpenseClients.some(c => String(c.id) === String(ex.client_id)))
         : dateFilteredExpenses;
+
+      const visibleExpenses = auditor && state.expenseEmployeeSearch.trim()
+        ? clientFilteredExpenses.filter(ex => matchesEmployeeQuery(ex.employee_id, state.expenseEmployeeSearch))
+        : clientFilteredExpenses;
 
       const totalPeriodAmount = visibleExpenses.reduce((s, x) => s + (Number(x.amount) || 0), 0);
       const openPeriodAmount = visibleExpenses.filter(x => !x.is_settled).reduce((s, x) => s + (Number(x.amount) || 0), 0);
       const settledPeriodAmount = visibleExpenses.filter(x => x.is_settled).reduce((s, x) => s + (Number(x.amount) || 0), 0);
+
+      const employeeBreakdown = state.users
+        .map(u => {
+          const empRows = clientFilteredExpenses.filter(x => String(x.employee_id) === String(u.id));
+          const sum = empRows.reduce((s, x) => s + (Number(x.amount) || 0), 0);
+          return { user: u, count: empRows.length, sum };
+        })
+        .filter(item => item.sum > 0);
 
       return `
         <div class="space-y-5">
@@ -2056,12 +2377,46 @@
             </div>
           </div>
 
+          ${auditor && employeeBreakdown.length > 0 ? `
+            <div class="bg-white rounded-xl border border-slate-200 p-3.5 screen-only-control">
+              <p class="text-xs font-extrabold text-slate-600 mb-2">${isAr ? "ملخص مصروفات الموظفين (اضغط للتصفية):" : "Employee Expense Totals (Click to filter):"}</p>
+              <div class="flex flex-wrap gap-2">
+                ${employeeBreakdown.map(b => {
+                  const activeEmp = state.expenseEmployeeSearch.trim().toLowerCase() === (b.user.full_name || "").toLowerCase();
+                  return `
+                    <button
+                      type="button"
+                      data-emp-name="${b.user.full_name}"
+                      class="quick-filter-expense-emp-btn px-3 py-1.5 rounded-lg border text-xs font-bold transition ${
+                        activeEmp ? "bg-slate-900 text-white border-slate-900" : "bg-slate-50 text-slate-800 border-slate-200 hover:bg-slate-100"
+                      }"
+                    >
+                      <span>${b.user.full_name}:</span>
+                      <span class="ms-1 font-extrabold">${b.sum.toLocaleString()} ${unit}</span>
+                    </button>
+                  `;
+                }).join("")}
+              </div>
+            </div>
+          ` : ""}
+
           <div class="bg-white rounded-xl border border-slate-200 p-3.5 flex flex-wrap items-center justify-between gap-3 no-print">
-            <div class="flex items-center gap-2 flex-wrap">
+            <div class="flex items-center gap-2 flex-wrap flex-1">
+              ${auditor ? `
+                <input
+                  id="expenseEmployeeSearchInput"
+                  type="text"
+                  value="${state.expenseEmployeeSearch}"
+                  placeholder="${isAr ? "بحث باسم الموظف..." : "Search employee..."}"
+                  class="w-44 rounded-lg border border-slate-300 px-3 py-1.5 text-xs bg-slate-50 focus:bg-white"
+                />
+              ` : ""}
               <input id="expenseDateFromInput" type="date" value="${state.expenseDateFrom}" class="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white" />
               <span class="text-xs text-slate-400">←</span>
               <input id="expenseDateToInput" type="date" value="${state.expenseDateTo}" class="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white" />
-              ${(state.expenseDateFrom || state.expenseDateTo) ? `<button id="clearExpenseDateBtn" type="button" class="text-xs font-bold px-2.5 py-1 rounded-lg border border-slate-300">${t("Reset")}</button>` : ""}
+              ${(state.expenseDateFrom || state.expenseDateTo || state.expenseEmployeeSearch.trim()) ? `
+                <button id="clearExpenseDateBtn" type="button" class="text-xs font-bold px-2.5 py-1 rounded-lg border border-slate-300">${t("Reset")}</button>
+              ` : ""}
             </div>
             <div class="flex items-center gap-2">
               <button type="button" onclick="window.print()" class="px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-slate-800 text-xs font-bold">${t("Print / Save PDF")}</button>
@@ -2092,7 +2447,7 @@
                       <tr class="hover:bg-slate-50/70">
                         <td class="py-2.5 px-3.5 text-xs text-slate-500 whitespace-nowrap">${ex.expense_date || ""}</td>
                         <td class="py-2.5 px-3.5 font-bold text-slate-800">${getClientLabel(ex.client_id)}</td>
-                        <td class="py-2.5 px-3.5 text-xs text-slate-600 whitespace-nowrap">${getUserName(ex.employee_id)}</td>
+                        <td class="py-2.5 px-3.5 text-xs font-bold text-slate-700 whitespace-nowrap">${getUserName(ex.employee_id)}</td>
                         <td class="py-2.5 px-3.5 text-xs text-slate-600">
                           <span class="font-bold text-slate-700">${expenseTypeLabel(ex.expense_type)}:</span>
                           <span>${descText || "—"}</span>
@@ -2103,9 +2458,48 @@
                       </tr>
                     `;
                   }).join("")}
+                  ${visibleExpenses.length === 0 ? `<tr><td colspan="6" class="py-8 text-center text-xs text-slate-400">${isAr ? "لا توجد مصروفات مطابقة." : "No matching expenses."}</td></tr>` : ""}
                 </tbody>
               </table>
             </div>
+          </div>
+
+          <div class="print-only-report bg-white py-4 space-y-4">
+            <div class="flex items-start justify-between border-b-2 border-slate-900 pb-3">
+              <div>
+                <p class="text-xs font-bold uppercase text-slate-600">${t("El Adl Accounting Office System")}</p>
+                <h2 class="text-xl font-bold text-slate-900 mt-1">${isAr ? "تقرير المصروفات" : "Expenses Report"} (${visibleExpenses.length})</h2>
+                ${state.expenseEmployeeSearch.trim() ? `<p class="text-xs text-slate-600 mt-0.5">${isAr ? "الموظف:" : "Employee:"} <strong>${state.expenseEmployeeSearch.trim()}</strong></p>` : ""}
+              </div>
+              <div class="text-end text-xs">
+                <p>${new Date().toISOString().slice(0, 10)}</p>
+                <p class="text-base font-bold text-slate-900 mt-1">${totalPeriodAmount.toLocaleString()} ${unit}</p>
+              </div>
+            </div>
+            <table class="w-full text-start border-collapse text-xs">
+              <thead>
+                <tr class="border-b-2 border-slate-800 font-bold text-slate-900">
+                  <th class="py-2 pe-2">#</th>
+                  <th class="py-2 pe-3">${isAr ? "التاريخ" : "Date"}</th>
+                  <th class="py-2 pe-3">${isAr ? "العميل" : "Client"}</th>
+                  <th class="py-2 pe-3">${isAr ? "الموظف" : "Employee"}</th>
+                  <th class="py-2 pe-3">${isAr ? "البيان" : "Details"}</th>
+                  <th class="py-2 text-end">${isAr ? "المبلغ" : "Amount"}</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-200">
+                ${visibleExpenses.map((ex, idx) => `
+                  <tr>
+                    <td class="py-2 pe-2 font-bold">${idx + 1}</td>
+                    <td class="py-2 pe-3">${ex.expense_date || ""}</td>
+                    <td class="py-2 pe-3 font-semibold">${getClientLabel(ex.client_id)}</td>
+                    <td class="py-2 pe-3 font-semibold">${getUserName(ex.employee_id)}</td>
+                    <td class="py-2 pe-3">${cleanExpenseDescription(ex) || expenseTypeLabel(ex.expense_type)}</td>
+                    <td class="py-2 text-end font-bold">${Number(ex.amount || 0).toLocaleString()} ${unit}</td>
+                  </tr>
+                `).join("")}
+              </tbody>
+            </table>
           </div>
         </div>
       `;
@@ -2129,20 +2523,23 @@
       const custodyGiven = empCustody.reduce((s, c) => s + (Number(c.amount) || 0), 0);
       const totalExpensesLogged = empExpenses.reduce((s, e) => s + (Number(e.amount) || 0), 0);
       const balanceDiff = custodyGiven - totalExpensesLogged;
+      const periodText = (state.employeeStatementDateFrom || state.employeeStatementDateTo)
+        ? `${state.employeeStatementDateFrom || (isAr ? "البداية" : "Start")} — ${state.employeeStatementDateTo || (isAr ? "اليوم" : "Present")}`
+        : (isAr ? "كل الفترات" : "All Dates");
 
       return `
         <div class="space-y-5">
-          <div class="grid grid-cols-3 gap-3">
+          <div class="grid grid-cols-3 gap-3 screen-only-control">
             <div class="bg-white rounded-xl border border-slate-200 px-4 py-3">
-              <p class="text-xs text-slate-500">${isAr ? "العهد" : "Custody"}</p>
+              <p class="text-xs text-slate-500">${isAr ? "إجمالي العهد" : "Total Custody"}</p>
               <p class="text-lg font-extrabold text-slate-900">${custodyGiven.toLocaleString()} ${unit}</p>
             </div>
             <div class="bg-white rounded-xl border border-slate-200 px-4 py-3">
-              <p class="text-xs text-slate-500">${isAr ? "المصروف" : "Spent"}</p>
+              <p class="text-xs text-slate-500">${isAr ? "إجمالي المصروفات" : "Total Expenses"}</p>
               <p class="text-lg font-extrabold text-slate-900">${totalExpensesLogged.toLocaleString()} ${unit}</p>
             </div>
             <div class="bg-white rounded-xl border px-4 py-3 ${balanceDiff >= 0 ? "border-indigo-200" : "border-amber-200"}">
-              <p class="text-xs ${balanceDiff >= 0 ? "text-indigo-700" : "text-amber-800"}">${balanceDiff >= 0 ? (isAr ? "متبقي عهدة" : "Remaining") : (isAr ? "مستحق له" : "Due")}</p>
+              <p class="text-xs ${balanceDiff >= 0 ? "text-indigo-700" : "text-amber-800"}">${balanceDiff >= 0 ? (isAr ? "متبقي عهدة" : "Remaining Custody") : (isAr ? "مستحق للموظف" : "Due to Employee")}</p>
               <p class="text-lg font-extrabold text-slate-900">${balanceDiff.toLocaleString()} ${unit}</p>
             </div>
           </div>
@@ -2169,31 +2566,110 @@
             </div>
           </div>
 
-          <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
-            <div class="bg-white rounded-xl border border-slate-200 p-4">
-              <h3 class="text-xs font-extrabold uppercase text-slate-600 mb-3">${isAr ? `العهد (${empCustody.length})` : `Custody (${empCustody.length})`}</h3>
-              <table class="w-full text-start border-collapse text-sm">
-                <tbody class="divide-y divide-slate-100">
+          <div class="space-y-6 screen-only-control">
+            <section class="bg-white rounded-xl border border-indigo-200/80 p-4 space-y-3">
+              <div class="flex items-center justify-between border-b border-indigo-100 pb-2">
+                <h3 class="text-sm font-extrabold text-indigo-950">${isAr ? "أولاً: سجل العهد المستلمة" : "1. Custody Received"} (${empCustody.length})</h3>
+                <span class="text-xs font-extrabold px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-800">${custodyGiven.toLocaleString()} ${unit}</span>
+              </div>
+              <div class="overflow-x-auto">
+                <table class="w-full text-start border-collapse text-sm">
+                  <thead>
+                    <tr class="text-xs font-bold text-slate-500 border-b border-slate-100">
+                      <th class="py-2 pe-3">${isAr ? "التاريخ" : "Date"}</th>
+                      <th class="py-2 pe-3">${isAr ? "البيان / الملاحظات" : "Notes"}</th>
+                      <th class="py-2 text-end">${isAr ? "المبلغ" : "Amount"}</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-slate-100">
+                    ${empCustody.map(c => `
+                      <tr>
+                        <td class="py-2.5 pe-3 text-xs text-slate-500 whitespace-nowrap">${c.custody_date || "—"}</td>
+                        <td class="py-2.5 pe-3 text-xs text-slate-700">${c.notes || "—"}</td>
+                        <td class="py-2.5 text-end font-extrabold text-indigo-900 whitespace-nowrap">${Number(c.amount || 0).toLocaleString()} ${unit}</td>
+                      </tr>
+                    `).join("")}
+                    ${empCustody.length === 0 ? `<tr><td colspan="3" class="py-4 text-center text-xs text-slate-400">${isAr ? "لا توجد عهد مسجلة." : "No custody entries."}</td></tr>` : ""}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            <section class="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
+              <div class="flex items-center justify-between border-b border-slate-100 pb-2">
+                <h3 class="text-sm font-extrabold text-slate-900">${isAr ? "ثانياً: سجل المصروفات المنفذة" : "2. Expenses Logged"} (${empExpenses.length})</h3>
+                <span class="text-xs font-extrabold px-2.5 py-1 rounded-lg bg-slate-100 text-slate-800">${totalExpensesLogged.toLocaleString()} ${unit}</span>
+              </div>
+              <div class="overflow-x-auto">
+                <table class="w-full text-start border-collapse text-sm">
+                  <thead>
+                    <tr class="text-xs font-bold text-slate-500 border-b border-slate-100">
+                      <th class="py-2 pe-3">${isAr ? "التاريخ" : "Date"}</th>
+                      <th class="py-2 pe-3">${isAr ? "العميل" : "Client"}</th>
+                      <th class="py-2 pe-3">${isAr ? "البيان" : "Details"}</th>
+                      <th class="py-2 text-end">${isAr ? "المبلغ" : "Amount"}</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-slate-100">
+                    ${empExpenses.map(ex => `
+                      <tr>
+                        <td class="py-2.5 pe-3 text-xs text-slate-500 whitespace-nowrap">${ex.expense_date || "—"}</td>
+                        <td class="py-2.5 pe-3 text-xs font-bold text-slate-800">${getClientLabel(ex.client_id)}</td>
+                        <td class="py-2.5 pe-3 text-xs text-slate-600">${cleanExpenseDescription(ex) || expenseTypeLabel(ex.expense_type)}</td>
+                        <td class="py-2.5 text-end font-extrabold text-slate-900 whitespace-nowrap">${Number(ex.amount || 0).toLocaleString()} ${unit}</td>
+                      </tr>
+                    `).join("")}
+                    ${empExpenses.length === 0 ? `<tr><td colspan="4" class="py-4 text-center text-xs text-slate-400">${isAr ? "لا توجد مصروفات مسجلة." : "No expenses logged."}</td></tr>` : ""}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          </div>
+
+          <div class="print-only-report bg-white py-4 space-y-6">
+            <div class="flex items-start justify-between border-b-2 border-slate-900 pb-3">
+              <div>
+                <p class="text-xs font-bold uppercase text-slate-600">${t("El Adl Accounting Office System")}</p>
+                <h2 class="text-2xl font-extrabold text-slate-900 mt-1">${isAr ? "كشف حساب الموظف:" : "Employee Statement:"} ${targetUser ? targetUser.full_name : ""}</h2>
+                <p class="text-xs text-slate-600 mt-0.5">${isAr ? "اسم الموظف:" : "Employee:"} <strong>${targetUser ? targetUser.full_name : ""}</strong> • ${periodText}</p>
+              </div>
+              <div class="text-end text-xs">
+                <p>${new Date().toISOString().slice(0, 10)}</p>
+                <p class="font-bold text-slate-900 mt-1">${balanceDiff >= 0 ? (isAr ? "متبقي عهدة:" : "Remaining:") : (isAr ? "مستحق له:" : "Due:")} ${balanceDiff.toLocaleString()} ${unit}</p>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-3 gap-4 text-xs py-2 border-b border-slate-300">
+              <div><span class="text-slate-500">${isAr ? "إجمالي العهد:" : "Custody:"}</span> <strong>${custodyGiven.toLocaleString()} ${unit}</strong></div>
+              <div><span class="text-slate-500">${isAr ? "إجمالي المصروفات:" : "Expenses:"}</span> <strong>${totalExpensesLogged.toLocaleString()} ${unit}</strong></div>
+              <div><span class="text-slate-500">${isAr ? "الصافي:" : "Net:"}</span> <strong>${balanceDiff.toLocaleString()} ${unit}</strong></div>
+            </div>
+
+            <div class="space-y-2">
+              <h3 class="text-xs font-extrabold uppercase text-slate-900 border-b border-slate-800 pb-1">${isAr ? "العهد" : "Custody"} (${custodyGiven.toLocaleString()} ${unit})</h3>
+              <table class="w-full text-start border-collapse text-xs">
+                <tbody class="divide-y divide-slate-200">
                   ${empCustody.map(c => `
                     <tr>
-                      <td class="py-2 pe-3 text-xs text-slate-500 whitespace-nowrap">${c.custody_date || ""}</td>
-                      <td class="py-2 pe-3 text-xs text-slate-700">${c.notes || "—"}</td>
-                      <td class="py-2 text-end font-extrabold whitespace-nowrap">${Number(c.amount || 0).toLocaleString()} ${unit}</td>
+                      <td class="py-1.5 pe-3 w-28">${c.custody_date || ""}</td>
+                      <td class="py-1.5 pe-3">${c.notes || "—"}</td>
+                      <td class="py-1.5 text-end font-bold">${Number(c.amount || 0).toLocaleString()} ${unit}</td>
                     </tr>
                   `).join("")}
                 </tbody>
               </table>
             </div>
 
-            <div class="bg-white rounded-xl border border-slate-200 p-4">
-              <h3 class="text-xs font-extrabold uppercase text-slate-600 mb-3">${isAr ? `المصروفات (${empExpenses.length})` : `Expenses (${empExpenses.length})`}</h3>
-              <table class="w-full text-start border-collapse text-sm">
-                <tbody class="divide-y divide-slate-100">
+            <div class="pt-2 border-t-2 border-slate-400 space-y-2">
+              <h3 class="text-xs font-extrabold uppercase text-slate-900 border-b border-slate-800 pb-1">${isAr ? "المصروفات" : "Expenses"} (${totalExpensesLogged.toLocaleString()} ${unit})</h3>
+              <table class="w-full text-start border-collapse text-xs">
+                <tbody class="divide-y divide-slate-200">
                   ${empExpenses.map(ex => `
                     <tr>
-                      <td class="py-2 pe-3 text-xs text-slate-500 whitespace-nowrap">${ex.expense_date || ""}</td>
-                      <td class="py-2 pe-3 text-xs font-bold text-slate-800">${getClientLabel(ex.client_id)}</td>
-                      <td class="py-2 text-end font-extrabold whitespace-nowrap">${Number(ex.amount || 0).toLocaleString()} ${unit}</td>
+                      <td class="py-1.5 pe-3 w-28">${ex.expense_date || ""}</td>
+                      <td class="py-1.5 pe-3 font-semibold">${getClientLabel(ex.client_id)}</td>
+                      <td class="py-1.5 pe-3">${cleanExpenseDescription(ex) || expenseTypeLabel(ex.expense_type)}</td>
+                      <td class="py-1.5 text-end font-bold">${Number(ex.amount || 0).toLocaleString()} ${unit}</td>
                     </tr>
                   `).join("")}
                 </tbody>
@@ -2239,8 +2715,9 @@
 
       const clientReceipts = cExpenses.filter(e => Boolean(extractReceiptUrl(e)));
       const openExpenses = cExpenses.filter(e => !e.is_settled);
+      const settledExpenses = cExpenses.filter(e => e.is_settled);
       const openExpensesTotal = openExpenses.reduce((s, x) => s + (Number(x.amount) || 0), 0);
-      const settledExpensesTotal = cExpenses.filter(e => e.is_settled).reduce((s, x) => s + (Number(x.amount) || 0), 0);
+      const settledExpensesTotal = settledExpenses.reduce((s, x) => s + (Number(x.amount) || 0), 0);
 
       const allDateFilteredOpenTotal = dateFilteredClientExpenses
         .filter(e => !e.is_settled)
@@ -2295,6 +2772,11 @@
               ${full && openExpenses.length > 0 ? `
                 <button id="settleAllClientExpensesBtn" data-client-id="${client.id}" type="button" class="px-3 py-1.5 rounded-xl bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800">
                   ${isAr ? "تسوية المصروفات" : "Settle Expenses"}
+                </button>
+              ` : ""}
+              ${full && settledExpenses.length > 0 ? `
+                <button id="unsettleAllClientExpensesBtn" data-client-id="${client.id}" type="button" class="px-3 py-1.5 rounded-xl border border-amber-300 bg-amber-50 text-amber-900 text-xs font-bold hover:bg-amber-100">
+                  ${isAr ? "تراجع عن التسوية كاملة" : "Undo All Settlement"}
                 </button>
               ` : ""}
               <button id="downloadReceiptsPdfBtn" type="button" class="px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-slate-800 text-xs font-bold">
@@ -2423,6 +2905,41 @@
                 </tbody>
               </table>
             </div>
+
+            <div class="pt-2 border-t border-slate-300 space-y-2">
+              <h3 class="text-xs font-bold uppercase text-slate-900">${isAr ? `الأعمال / المهام المكتملة (${autoCompletedTasks.length + cItems.length})` : `Completed Works & Items (${autoCompletedTasks.length + cItems.length})`}</h3>
+              <table class="w-full text-start border-collapse text-xs">
+                <thead>
+                  <tr class="border-b border-slate-800 font-bold text-slate-900 uppercase">
+                    <th class="py-1.5 pe-2">#</th>
+                    <th class="py-1.5 pe-3">${isAr ? "العمل / المهمة" : "Work / Task"}</th>
+                    <th class="py-1.5 pe-3">${isAr ? "المسؤول" : "Completed By"}</th>
+                    <th class="py-1.5 text-end">${isAr ? "الحالة" : "Status"}</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-200">
+                  ${autoCompletedTasks.map((task, idx) => `
+                    <tr>
+                      <td class="py-2 pe-2 font-bold">${idx + 1}</td>
+                      <td class="py-2 pe-3 font-semibold">${task.title}</td>
+                      <td class="py-2 pe-3">${getUserName(task.assigned_to)}</td>
+                      <td class="py-2 text-end font-bold">${stageLabel(task.stage)}</td>
+                    </tr>
+                  `).join("")}
+                  ${cItems.map((item, idx) => `
+                    <tr>
+                      <td class="py-2 pe-2 font-bold">${autoCompletedTasks.length + idx + 1}</td>
+                      <td class="py-2 pe-3 font-semibold">${item.requirement_title}</td>
+                      <td class="py-2 pe-3">${getUserName(item.completed_by)}</td>
+                      <td class="py-2 text-end font-bold">${item.status || (isAr ? "مكتمل" : "Completed")}</td>
+                    </tr>
+                  `).join("")}
+                  ${(autoCompletedTasks.length + cItems.length) === 0 ? `
+                    <tr><td colspan="4" class="py-2 text-center text-slate-500">${isAr ? "لا توجد أعمال مكتملة مسجلة." : "No completed works recorded."}</td></tr>
+                  ` : ""}
+                </tbody>
+              </table>
+            </div>
           </div>
 
           <div class="bg-white rounded-xl border border-slate-200 p-5 space-y-6 screen-only-control">
@@ -2473,7 +2990,14 @@
             ` : ""}
 
             <div class="space-y-2.5">
-              <h3 class="text-xs font-extrabold uppercase text-slate-600">${isAr ? `المصروفات (${cExpenses.length})` : `Expenses (${cExpenses.length})`}</h3>
+              <div class="flex items-center justify-between gap-2 flex-wrap">
+                <h3 class="text-xs font-extrabold uppercase text-slate-600">${isAr ? `المصروفات (${cExpenses.length})` : `Expenses (${cExpenses.length})`}</h3>
+                ${full && settledExpenses.length > 0 ? `
+                  <button id="unsettleAllClientExpensesInlineBtn" data-client-id="${client.id}" type="button" class="text-xs font-bold px-2.5 py-1 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100">
+                    ${isAr ? "تراجع عن التسوية كاملة" : "Undo All Settlement"}
+                  </button>
+                ` : ""}
+              </div>
               <div class="overflow-x-auto border border-slate-100 rounded-xl">
                 <table class="w-full text-start border-collapse text-xs">
                   <tbody class="divide-y divide-slate-100">
@@ -2823,9 +3347,13 @@
 
       document.querySelectorAll(".select-client-btn").forEach(btn => {
         btn.addEventListener("click", () => {
-          state.selectedArchiveClientId = btn.dataset.clientId;
-          state.editingClientId = null;
-          render();
+          if (btn.dataset.clientId) {
+            state.selectedArchiveClientId = btn.dataset.clientId;
+            state.editingClientId = null;
+            state.editingDocId = null;
+            state.activeTab = "archive";
+            render();
+          }
         });
       });
 
@@ -2872,6 +3400,31 @@
         });
       }
 
+      document.querySelectorAll(".edit-doc-btn").forEach(btn => {
+        btn.addEventListener("click", () => startEditDoc(btn.dataset.docId));
+      });
+
+      const cancelEditDocBtn = document.getElementById("cancelEditDocBtn");
+      if (cancelEditDocBtn) {
+        cancelEditDocBtn.addEventListener("click", () => {
+          state.editingDocId = null;
+          render();
+        });
+      }
+
+      const editDocForm = document.getElementById("editDocForm");
+      if (editDocForm) {
+        editDocForm.addEventListener("submit", (e) => {
+          const fd = new FormData(editDocForm);
+          state.editDocForm = Object.fromEntries(fd.entries());
+          handleSaveEditDoc(e);
+        });
+      }
+
+      document.querySelectorAll(".delete-doc-btn").forEach(btn => {
+        btn.addEventListener("click", () => handleDeleteDoc(btn.dataset.docId));
+      });
+
       const addTaskForm = document.getElementById("addTaskForm");
       if (addTaskForm) {
         addTaskForm.addEventListener("submit", (e) => {
@@ -2885,10 +3438,33 @@
         btn.addEventListener("click", () => handleAttachTaskDriveLink(btn.dataset.taskId));
       });
 
+      const taskEmployeeSearchInput = document.getElementById("taskEmployeeSearchInput");
+      if (taskEmployeeSearchInput) {
+        taskEmployeeSearchInput.addEventListener("input", (e) => {
+          const pos = e.target.selectionStart;
+          state.taskEmployeeSearch = e.target.value;
+          render();
+          const nextInput = document.getElementById("taskEmployeeSearchInput");
+          if (nextInput) {
+            nextInput.focus();
+            nextInput.setSelectionRange(pos, pos);
+          }
+        });
+      }
+
       const taskEmployeeFilterSelect = document.getElementById("taskEmployeeFilterSelect");
       if (taskEmployeeFilterSelect) {
         taskEmployeeFilterSelect.addEventListener("change", (e) => {
           state.taskEmployeeFilter = e.target.value;
+          render();
+        });
+      }
+
+      const clearTaskEmployeeFilterBtn = document.getElementById("clearTaskEmployeeFilterBtn");
+      if (clearTaskEmployeeFilterBtn) {
+        clearTaskEmployeeFilterBtn.addEventListener("click", () => {
+          state.taskEmployeeSearch = "";
+          state.taskEmployeeFilter = "ALL";
           render();
         });
       }
@@ -2951,6 +3527,32 @@
         });
       }
 
+      const expenseEmployeeSearchInput = document.getElementById("expenseEmployeeSearchInput");
+      if (expenseEmployeeSearchInput) {
+        expenseEmployeeSearchInput.addEventListener("input", (e) => {
+          const pos = e.target.selectionStart;
+          state.expenseEmployeeSearch = e.target.value;
+          render();
+          const nextInput = document.getElementById("expenseEmployeeSearchInput");
+          if (nextInput) {
+            nextInput.focus();
+            nextInput.setSelectionRange(pos, pos);
+          }
+        });
+      }
+
+      document.querySelectorAll(".quick-filter-expense-emp-btn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const empName = btn.dataset.empName || "";
+          if (state.expenseEmployeeSearch.trim().toLowerCase() === empName.trim().toLowerCase()) {
+            state.expenseEmployeeSearch = "";
+          } else {
+            state.expenseEmployeeSearch = empName;
+          }
+          render();
+        });
+      });
+
       const expenseDateFromInput = document.getElementById("expenseDateFromInput");
       if (expenseDateFromInput) {
         expenseDateFromInput.addEventListener("change", (e) => {
@@ -2972,6 +3574,7 @@
         clearExpenseDateBtn.addEventListener("click", () => {
           state.expenseDateFrom = "";
           state.expenseDateTo = "";
+          state.expenseEmployeeSearch = "";
           render();
         });
       }
@@ -3130,6 +3733,20 @@
       if (settleAllClientExpensesBtn) {
         settleAllClientExpensesBtn.addEventListener("click", () => {
           handleSettleAllClientExpenses(settleAllClientExpensesBtn.dataset.clientId);
+        });
+      }
+
+      const unsettleAllClientExpensesBtn = document.getElementById("unsettleAllClientExpensesBtn");
+      if (unsettleAllClientExpensesBtn) {
+        unsettleAllClientExpensesBtn.addEventListener("click", () => {
+          handleUnsettleAllClientExpenses(unsettleAllClientExpensesBtn.dataset.clientId);
+        });
+      }
+
+      const unsettleAllClientExpensesInlineBtn = document.getElementById("unsettleAllClientExpensesInlineBtn");
+      if (unsettleAllClientExpensesInlineBtn) {
+        unsettleAllClientExpensesInlineBtn.addEventListener("click", () => {
+          handleUnsettleAllClientExpenses(unsettleAllClientExpensesInlineBtn.dataset.clientId);
         });
       }
 
