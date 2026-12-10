@@ -19,6 +19,9 @@
     html[dir="rtl"] body {
       font-family: 'Cairo', 'Inter', sans-serif;
     }
+    .auto-sidebar {
+      transition: transform 0.2s ease, opacity 0.2s ease;
+    }
     .print-only-report {
       display: none;
     }
@@ -107,7 +110,8 @@
     const state = {
       lang: localStorage.getItem("eladl_lang") || "ar",
       activeTab: "dashboard",
-      sidebarOpenMobile: false,
+      sidebarVisible: false,
+      sidebarPinned: false,
       loading: false,
       notice: null,
       loginError: "",
@@ -121,7 +125,7 @@
       custodyEntries: [],
       statementItems: [],
       paymentEntries: [],
-      modal: null, // 'client' | 'task' | 'expense' | 'custody' | 'user' | null
+      modal: null,
       newPayment: {
         client_id: "",
         amount: "",
@@ -197,6 +201,28 @@
       newCustody: { employee_id: "", amount: "", custody_type: "Custody", notes: "", custody_date: new Date().toISOString().slice(0, 10) },
       newStatementItem: { client_id: "", requirement_title: "", amount: "", completed_by: "", status: "Completed", item_date: new Date().toISOString().slice(0, 10) }
     };
+
+    let hideSidebarTimer = null;
+
+    function showAutoSidebar() {
+      if (hideSidebarTimer) {
+        clearTimeout(hideSidebarTimer);
+        hideSidebarTimer = null;
+      }
+      if (!state.sidebarVisible) {
+        state.sidebarVisible = true;
+        render();
+      }
+    }
+
+    function scheduleHideAutoSidebar() {
+      if (state.sidebarPinned) return;
+      if (hideSidebarTimer) clearTimeout(hideSidebarTimer);
+      hideSidebarTimer = setTimeout(() => {
+        state.sidebarVisible = false;
+        render();
+      }, 220);
+    }
 
     function openModal(modalName) {
       state.modal = modalName;
@@ -560,6 +586,8 @@
       state.activeTab = "dashboard";
       state.loginError = "";
       state.modal = null;
+      state.sidebarVisible = false;
+      state.sidebarPinned = false;
       sessionStorage.removeItem("eladl_active_user_id");
       render();
     }
@@ -596,24 +624,22 @@
       return `
         <div class="bg-white rounded-xl border border-slate-200 p-4 space-y-3 no-print">
           <div class="flex items-center justify-between flex-wrap gap-2">
-            <div class="flex items-center gap-2.5 flex-wrap">
-              <h3 class="text-xs font-bold uppercase tracking-wide text-slate-600">
-                ${isAr ? `توزيع المراحل (${scopeLabel})` : `Task Stage Breakdown (${scopeLabel})`}
-              </h3>
-              <span class="text-xs font-bold px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
-                ${isAr ? `المتبقي النشط: ${activeRemainingCount}` : `Active Remaining: ${activeRemainingCount}`}
+            <div class="flex items-center gap-2 flex-wrap">
+              <span class="text-xs font-bold text-slate-700">${scopeLabel}</span>
+              <span class="text-xs font-bold px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700">
+                ${isAr ? `نشط: ${activeRemainingCount}` : `Active: ${activeRemainingCount}`}
               </span>
-              <span class="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
-                ${isAr ? `مكتملة: ${completedCount}` : `Completed: ${completedCount}`}
+              <span class="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700">
+                ${isAr ? `مكتمل: ${completedCount}` : `Done: ${completedCount}`}
               </span>
             </div>
             ${state.taskStageFilter !== "ALL" ? `
-              <button type="button" data-stage-filter="ALL" class="stage-filter-card text-xs font-bold px-2.5 py-1 rounded-lg bg-slate-900 text-white hover:bg-slate-800 transition">
-                ${isAr ? `عرض النشطة (${activeRemainingCount})` : `Show Active (${activeRemainingCount})`}
+              <button type="button" data-stage-filter="ALL" class="stage-filter-card text-xs font-bold px-2.5 py-1 rounded-lg bg-slate-900 text-white">
+                ${isAr ? `النشطة (${activeRemainingCount})` : `Active (${activeRemainingCount})`}
               </button>
             ` : ""}
           </div>
-          <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+          <div class="flex flex-wrap gap-2">
             ${TASK_STAGES.map(stage => {
               const count = tasksList.filter(t => t.stage === stage).length;
               const isSelected = state.taskStageFilter === stage;
@@ -622,12 +648,12 @@
                   type="button"
                   data-stage-filter="${stage}"
                   data-target-tab="${targetTabForFilter || ""}"
-                  class="stage-filter-card text-start rounded-xl border p-3 transition cursor-pointer ${stageBadgeClass(stage)} ${
+                  class="stage-filter-card px-3 py-2 rounded-lg border text-xs font-bold transition cursor-pointer flex items-center gap-2 ${stageBadgeClass(stage)} ${
                     isSelected ? "ring-2 ring-slate-900" : ""
                   }"
                 >
-                  <p class="text-[11px] font-bold uppercase tracking-wide opacity-90">${stageLabel(stage)}</p>
-                  <p class="text-xl font-bold mt-0.5">${count}</p>
+                  <span>${stageLabel(stage)}</span>
+                  <span class="px-1.5 py-0.5 rounded bg-white/80 text-slate-900 font-extrabold">${count}</span>
                 </button>
               `;
             }).join("")}
@@ -1249,10 +1275,11 @@
       `;
     }
 
-    function renderSidebar() {
+    function renderAutoSidebar() {
       const full = isFullAccess();
       const canStmt = canViewStatement();
       const isAr = state.lang === "ar";
+      const showDrawer = state.sidebarVisible || state.sidebarPinned;
 
       const navItems = [
         { id: "dashboard", label: t("Dashboard") },
@@ -1264,25 +1291,38 @@
       if (canStmt) navItems.push({ id: "statement", label: t("Client Statement") });
       if (full) navItems.push({ id: "users", label: t("Users & Access") });
 
-      const mobileDrawerClass = state.sidebarOpenMobile
-        ? "fixed inset-y-0 start-0 z-40 w-64 bg-slate-900 text-slate-200 flex flex-col justify-between p-4 shadow-xl lg:static lg:translate-x-0"
-        : "hidden lg:flex lg:w-60 lg:shrink-0 bg-slate-900 text-slate-200 flex-col justify-between p-4 min-h-screen no-print";
+      const hiddenOffsetClass = isAr ? "translate-x-full opacity-0 pointer-events-none" : "-translate-x-full opacity-0 pointer-events-none";
 
       return `
-        ${state.sidebarOpenMobile ? `<div id="sidebarBackdrop" class="fixed inset-0 bg-slate-900/40 z-30 lg:hidden no-print"></div>` : ""}
-        <aside class="${mobileDrawerClass} no-print">
-          <div class="space-y-6">
-            <div class="flex items-center justify-between gap-2 pb-4 border-b border-slate-800">
-              <div class="flex items-center gap-2.5">
-                <div class="w-9 h-9 rounded-lg bg-white text-slate-900 flex items-center justify-center font-extrabold text-xs">
-                  AD
-                </div>
-                <div>
-                  <p class="text-xs font-extrabold text-white leading-tight">${isAr ? "مكتب العدل" : "El Adl Office"}</p>
-                  <p class="text-[11px] text-slate-400">${isAr ? "محاسبة ومراجعة" : "Accounting ERP"}</p>
-                </div>
+        <div
+          id="edgeHoverZone"
+          class="fixed inset-y-0 start-0 w-3 z-30 no-print cursor-pointer"
+          title="${isAr ? "قرّب الماوس لفتح القائمة" : "Hover to open navigation"}"
+        ></div>
+
+        <aside
+          id="autoNavDrawer"
+          class="auto-sidebar fixed inset-y-0 start-0 z-40 w-64 bg-slate-900 text-slate-200 flex flex-col justify-between p-4 shadow-2xl border-e border-slate-800 no-print ${
+            showDrawer ? "translate-x-0 opacity-100" : hiddenOffsetClass
+          }"
+        >
+          <div class="space-y-5">
+            <div class="flex items-center justify-between gap-2 pb-3 border-b border-slate-800">
+              <div>
+                <p class="text-xs font-extrabold text-white">${isAr ? "قائمة التنقل" : "Navigation"}</p>
+                <p class="text-[11px] text-slate-400">${isAr ? "تختفي تلقائياً بعد الاختيار" : "Auto-hides on leave"}</p>
               </div>
-              <button type="button" id="closeSidebarBtn" class="lg:hidden text-xs px-2 py-1 rounded bg-slate-800 text-slate-300">✕</button>
+              <button
+                type="button"
+                id="togglePinSidebarBtn"
+                class="text-[11px] font-bold px-2 py-1 rounded border ${
+                  state.sidebarPinned
+                    ? "bg-indigo-600 text-white border-indigo-500"
+                    : "bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700"
+                }"
+              >
+                ${state.sidebarPinned ? (isAr ? "مثبّت" : "Pinned") : (isAr ? "تثبيت" : "Pin")}
+              </button>
             </div>
 
             <nav class="space-y-1">
@@ -1294,7 +1334,7 @@
                     data-tab="${item.id}"
                     class="nav-btn w-full text-start px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold transition flex items-center justify-between ${
                       active
-                        ? "bg-white text-slate-900 font-bold shadow-sm"
+                        ? "bg-white text-slate-900 font-bold"
                         : "text-slate-300 hover:bg-slate-800 hover:text-white"
                     }"
                   >
@@ -1306,9 +1346,8 @@
             </nav>
           </div>
 
-          <div class="pt-4 border-t border-slate-800 space-y-2 text-xs">
+          <div class="pt-3 border-t border-slate-800 text-xs">
             <p class="text-slate-400 truncate">${t("Signed in as:")} <strong class="text-white">${state.currentUser ? state.currentUser.full_name : ""}</strong></p>
-            <p class="text-[11px] text-slate-400">${state.currentUser ? state.currentUser.role : ""}</p>
           </div>
         </aside>
       `;
@@ -1328,16 +1367,19 @@
 
       return `
         <header class="bg-white border-b border-slate-200 sticky top-0 z-20 no-print">
-          <div class="px-4 sm:px-6 py-3 flex items-center justify-between gap-3">
+          <div class="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex items-center justify-between gap-3">
             <div class="flex items-center gap-3">
-              <button type="button" id="openSidebarBtn" class="lg:hidden px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-bold text-slate-700">
-                ${isAr ? "القائمة" : "Menu"}
+              <button
+                type="button"
+                id="openSidebarBtn"
+                class="px-3 py-1.5 rounded-xl border border-slate-300 bg-slate-50 text-xs font-bold text-slate-800 hover:bg-slate-100 transition"
+              >
+                ${isAr ? "☰ الأقسام" : "☰ Menu"}
               </button>
               <div>
                 <h1 class="text-base sm:text-lg font-extrabold text-slate-900 leading-tight">
                   ${pageTitles[state.activeTab] || t("El Adl Accounting Office System")}
                 </h1>
-                <p class="hidden sm:block text-[11px] text-slate-500">${t("Cloud Operations, Client Archive, Tasks & Financials")}</p>
               </div>
             </div>
 
@@ -1645,20 +1687,19 @@
             </div>
           </div>
 
-          ${renderStageCounters(visibleTasks, full ? (isAr ? "كل المكتب" : "All Office") : (state.currentUser?.full_name || ""), "tasks")}
+          ${renderStageCounters(visibleTasks, full ? (isAr ? "مراحل المكتب" : "Office Stages") : (state.currentUser?.full_name || ""), "tasks")}
 
-          <div class="bg-white rounded-xl border border-slate-200 p-5">
-            <h3 class="text-sm font-bold text-slate-900 mb-3">${isAr ? "وصول سريع لملف عميل" : "Quick Client Lookup"}</h3>
+          <div class="bg-white rounded-xl border border-slate-200 p-4">
             <div class="flex flex-col sm:flex-row gap-3">
               <input
                 id="quickCodeInput"
                 type="text"
                 value="${state.archiveSearchCode}"
-                placeholder="${isAr ? "اكتب اسم الشركة أو كود العميل (مثال: C-101)..." : "Search by company name or client code..."}"
+                placeholder="${isAr ? "بحث سريع بالاسم أو الكود أو الملف الضريبي..." : "Quick search by name, code, or tax number..."}"
                 class="flex-1 rounded-xl border border-slate-300 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-slate-900"
               />
               <button id="quickLookupBtn" class="px-5 py-2 rounded-xl bg-slate-900 text-white text-sm font-bold hover:bg-slate-800 transition">
-                ${isAr ? "بحث في الأرشيف" : "Search Archive"}
+                ${isAr ? "فتح الأرشيف" : "Open Archive"}
               </button>
             </div>
           </div>
@@ -1677,65 +1718,71 @@
       const isEditingClient = activeClient && String(state.editingClientId) === String(activeClient.id);
 
       return `
-        <div class="space-y-6">
-          <div class="flex flex-wrap items-center justify-between gap-3">
-            <input
-              id="archiveSearchInput"
-              type="text"
-              value="${state.archiveSearchCode}"
-              placeholder="${isAr ? "بحث باسم الشركة أو الكود أو الرقم الضريبي..." : "Search company, code, or tax number..."}"
-              class="w-full sm:w-80 rounded-xl border border-slate-300 px-3.5 py-2 text-sm bg-white"
-            />
+        <div class="space-y-5">
+          <div class="bg-white rounded-xl border border-slate-200 p-3.5 flex flex-wrap items-center justify-between gap-3">
+            <div class="flex items-center gap-2.5 flex-1 min-w-[240px]">
+              <input
+                id="archiveSearchInput"
+                type="text"
+                value="${state.archiveSearchCode}"
+                placeholder="${isAr ? "بحث بالكود، اسم الشركة، الملف الضريبي، أو المأمورية..." : "Search code, company, tax no., or tax office..."}"
+                class="flex-1 rounded-xl border border-slate-300 px-3.5 py-2 text-sm bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-slate-900"
+              />
+              <span class="text-xs font-bold px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 whitespace-nowrap">
+                ${filteredClients.length} ${isAr ? "عميل" : "clients"}
+              </span>
+            </div>
             ${full ? `
-              <button type="button" data-open-modal="client" class="open-modal-btn px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 transition">
-                ${isAr ? "+ إضافة عميل جديد" : "+ Register Client"}
+              <button type="button" data-open-modal="client" class="open-modal-btn px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800">
+                ${isAr ? "+ عميل جديد" : "+ New Client"}
               </button>
             ` : ""}
           </div>
 
-          <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
             <div class="lg:col-span-4 bg-white rounded-xl border border-slate-200 overflow-hidden h-fit">
-              <div class="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
-                <h3 class="text-xs font-bold uppercase text-slate-600">${isAr ? "العملاء" : "Clients"}</h3>
-                <span class="text-xs font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">${filteredClients.length}</span>
-              </div>
-              <div class="max-h-96 overflow-y-auto divide-y divide-slate-100">
-                ${filteredClients.map(c => `
-                  <button
-                    data-client-id="${c.id}"
-                    class="select-client-btn w-full text-start py-2.5 px-3.5 transition ${
-                      activeClient && String(activeClient.id) === String(c.id) ? "bg-slate-900 text-white font-bold" : "hover:bg-slate-50 text-slate-800"
-                    }"
-                  >
-                    <span class="text-xs font-extrabold px-1.5 py-0.5 rounded ${activeClient && String(activeClient.id) === String(c.id) ? "bg-white text-slate-900" : "bg-slate-100 text-slate-700"} me-2">${c.client_code}</span>
-                    <span class="text-sm">${c.company_name}</span>
-                  </button>
-                `).join("")}
+              <div class="max-h-[420px] overflow-y-auto divide-y divide-slate-100">
+                ${filteredClients.map(c => {
+                  const selected = activeClient && String(activeClient.id) === String(c.id);
+                  return `
+                    <button
+                      data-client-id="${c.id}"
+                      class="select-client-btn w-full text-start py-2.5 px-3.5 transition flex items-center justify-between gap-2 ${
+                        selected ? "bg-slate-900 text-white font-bold" : "hover:bg-slate-50 text-slate-800"
+                      }"
+                    >
+                      <span class="truncate text-sm">${c.company_name}</span>
+                      <span class="text-xs font-extrabold px-2 py-0.5 rounded shrink-0 ${
+                        selected ? "bg-white text-slate-900" : "bg-slate-100 text-slate-600"
+                      }">${c.client_code}</span>
+                    </button>
+                  `;
+                }).join("")}
               </div>
             </div>
 
-            <div class="lg:col-span-8 space-y-6">
+            <div class="lg:col-span-8 space-y-5">
               ${activeClient ? `
-                <div class="bg-white rounded-xl border border-slate-200 p-6">
-                  <div class="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-slate-100">
+                <div class="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
+                  <div class="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-slate-100">
                     <div>
-                      <span class="text-xs font-extrabold px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
-                        ${isAr ? "كود:" : "Code:"} ${activeClient.client_code}
-                      </span>
-                      <h3 class="text-xl font-extrabold text-slate-900 mt-1.5">${activeClient.company_name}</h3>
-                      <p class="text-sm text-slate-500">${activeClient.legal_entity || "—"}</p>
+                      <div class="flex items-center gap-2">
+                        <span class="text-xs font-extrabold px-2 py-0.5 rounded bg-indigo-50 text-indigo-700">${activeClient.client_code}</span>
+                        <span class="text-xs text-slate-500">${activeClient.legal_entity || ""}</span>
+                      </div>
+                      <h3 class="text-lg font-extrabold text-slate-900 mt-1">${activeClient.company_name}</h3>
                     </div>
                     <div class="flex items-center gap-2 flex-wrap">
                       ${canViewStatement() ? `
-                        <button type="button" data-open-stmt-client="${activeClient.id}" class="open-client-stmt-btn text-xs font-bold px-3 py-1.5 rounded-lg bg-emerald-700 text-white hover:bg-emerald-800 transition">
-                          ${isAr ? "كشف الحساب ←" : "Statement →"}
+                        <button type="button" data-open-stmt-client="${activeClient.id}" class="open-client-stmt-btn text-xs font-bold px-3 py-1.5 rounded-lg bg-emerald-700 text-white hover:bg-emerald-800">
+                          ${isAr ? "كشف الحساب" : "Statement"}
                         </button>
                       ` : ""}
                       ${full ? `
-                        <button type="button" data-client-id="${activeClient.id}" class="edit-client-btn text-xs font-bold px-3 py-1.5 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 transition">
+                        <button type="button" data-client-id="${activeClient.id}" class="edit-client-btn text-xs font-bold px-3 py-1.5 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50">
                           ${isAr ? "تعديل" : "Edit"}
                         </button>
-                        <button type="button" data-client-id="${activeClient.id}" class="delete-client-btn text-xs font-bold px-3 py-1.5 rounded-lg border border-red-200 text-red-700 hover:bg-red-50 transition">
+                        <button type="button" data-client-id="${activeClient.id}" class="delete-client-btn text-xs font-bold px-3 py-1.5 rounded-lg border border-red-200 text-red-700 hover:bg-red-50">
                           ${isAr ? "حذف" : "Delete"}
                         </button>
                       ` : ""}
@@ -1743,22 +1790,22 @@
                   </div>
 
                   ${isEditingClient ? `
-                    <form id="editClientForm" class="mt-4 p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                    <form id="editClientForm" class="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
                       <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
-                          <label class="block text-xs font-bold text-slate-600 mb-1">${isAr ? "كود العميل *" : "Client Code *"}</label>
+                          <label class="block text-xs font-bold text-slate-600 mb-1">${isAr ? "الكود *" : "Code *"}</label>
                           <input name="client_code" value="${state.editClientForm.client_code}" class="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm bg-white" required />
                         </div>
                         <div>
-                          <label class="block text-xs font-bold text-slate-600 mb-1">${isAr ? "اسم الشركة *" : "Company Name *"}</label>
+                          <label class="block text-xs font-bold text-slate-600 mb-1">${isAr ? "الاسم *" : "Name *"}</label>
                           <input name="company_name" value="${state.editClientForm.company_name}" class="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm bg-white" required />
                         </div>
                         <div>
-                          <label class="block text-xs font-bold text-slate-600 mb-1">${isAr ? "الكيان القانوني" : "Legal Entity"}</label>
+                          <label class="block text-xs font-bold text-slate-600 mb-1">${isAr ? "الكيان" : "Entity"}</label>
                           <input name="legal_entity" value="${state.editClientForm.legal_entity}" class="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm bg-white" />
                         </div>
                         <div>
-                          <label class="block text-xs font-bold text-slate-600 mb-1">${isAr ? "رقم التسجيل الضريبي" : "Tax Number"}</label>
+                          <label class="block text-xs font-bold text-slate-600 mb-1">${isAr ? "الملف الضريبي" : "Tax No."}</label>
                           <input name="tax_number" value="${state.editClientForm.tax_number}" class="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm bg-white" />
                         </div>
                         <div>
@@ -1784,50 +1831,48 @@
                       </div>
                     </form>
                   ` : `
-                    <dl class="grid grid-cols-1 sm:grid-cols-2 gap-4 py-4 text-sm">
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm bg-slate-50 p-3.5 rounded-xl">
                       <div>
-                        <dt class="text-xs font-bold text-slate-400">${isAr ? "رقم التسجيل الضريبي" : "Tax / Registration No."}</dt>
-                        <dd class="text-slate-800 font-bold mt-0.5">${activeClient.tax_number || "—"}</dd>
+                        <span class="text-xs text-slate-400 block">${isAr ? "الملف الضريبي" : "Tax No."}</span>
+                        <strong class="text-slate-800">${activeClient.tax_number || "—"}</strong>
                       </div>
                       <div>
-                        <dt class="text-xs font-bold text-slate-400">${isAr ? "المأمورية" : "Tax Office"}</dt>
-                        <dd class="text-slate-800 font-bold mt-0.5">${activeClient.tax_office || "—"}</dd>
+                        <span class="text-xs text-slate-400 block">${isAr ? "المأمورية" : "Tax Office"}</span>
+                        <strong class="text-slate-800">${activeClient.tax_office || "—"}</strong>
                       </div>
                       <div>
-                        <dt class="text-xs font-bold text-slate-400">${isAr ? "الهاتف" : "Phone"}</dt>
-                        <dd class="text-slate-800 font-bold mt-0.5">${activeClient.phone || "—"}</dd>
+                        <span class="text-xs text-slate-400 block">${isAr ? "الهاتف" : "Phone"}</span>
+                        <strong class="text-slate-800">${activeClient.phone || "—"}</strong>
                       </div>
-                      <div>
-                        <dt class="text-xs font-bold text-slate-400">${isAr ? "ملاحظات" : "Notes"}</dt>
-                        <dd class="text-slate-800 font-medium mt-0.5">${activeClient.notes || "—"}</dd>
-                      </div>
-                    </dl>
+                    </div>
+                    ${activeClient.notes ? `<p class="text-xs text-slate-600 bg-slate-50/70 px-3.5 py-2 rounded-lg">${activeClient.notes}</p>` : ""}
                   `}
-                </div>
 
-                <div class="bg-white rounded-xl border border-slate-200 p-6 space-y-4">
-                  <h3 class="text-sm font-extrabold text-slate-900">${isAr ? `مستندات الأرشيف — Google Drive (${clientDocs.length})` : `Archived Documents (${clientDocs.length})`}</h3>
-                  <form id="addDocForm" class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
-                    <input type="hidden" name="client_id" value="${activeClient.id}" />
-                    <input name="doc_title" value="${state.newDoc.doc_title}" placeholder="${isAr ? "عنوان المستند" : "Document title"}" class="rounded-lg border border-slate-300 px-3 py-1.5 text-sm bg-white" required />
-                    <input name="doc_category" value="${state.newDoc.doc_category}" placeholder="${isAr ? "التصنيف" : "Category"}" class="rounded-lg border border-slate-300 px-3 py-1.5 text-sm bg-white" />
-                    <input name="file_url" value="${state.newDoc.file_url}" placeholder="${isAr ? "رابط Google Drive" : "Google Drive link"}" class="rounded-lg border border-slate-300 px-3 py-1.5 text-sm bg-white" required />
-                    <button type="submit" class="sm:col-span-3 py-2 rounded-lg bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 transition">
-                      ${isAr ? "إضافة مستند للأرشيف" : "Add Document"}
-                    </button>
-                  </form>
-                  <div class="divide-y divide-slate-100">
-                    ${clientDocs.map(doc => `
-                      <div class="py-2.5 flex items-center justify-between gap-4">
-                        <div>
-                          <p class="text-sm font-bold text-slate-800">${doc.doc_title}</p>
-                          <p class="text-xs text-slate-500">${doc.doc_category || "General"} • ${getUserName(doc.uploaded_by)}</p>
+                  <div class="pt-2 space-y-3">
+                    <h4 class="text-xs font-extrabold uppercase text-slate-600">${isAr ? `مستندات الدرايف (${clientDocs.length})` : `Drive Documents (${clientDocs.length})`}</h4>
+                    <form id="addDocForm" class="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                      <input type="hidden" name="client_id" value="${activeClient.id}" />
+                      <input name="doc_title" value="${state.newDoc.doc_title}" placeholder="${isAr ? "عنوان المستند" : "Title"}" class="rounded-lg border border-slate-300 px-3 py-1.5 text-xs bg-white" required />
+                      <input name="doc_category" value="${state.newDoc.doc_category}" placeholder="${isAr ? "تصنيف" : "Category"}" class="rounded-lg border border-slate-300 px-3 py-1.5 text-xs bg-white" />
+                      <input name="file_url" value="${state.newDoc.file_url}" placeholder="${isAr ? "رابط Google Drive" : "Drive link"}" class="rounded-lg border border-slate-300 px-3 py-1.5 text-xs bg-white" required />
+                      <button type="submit" class="py-1.5 px-3 rounded-lg bg-slate-900 text-white text-xs font-bold hover:bg-slate-800">
+                        ${isAr ? "+ إضافة" : "+ Add"}
+                      </button>
+                    </form>
+                    <div class="divide-y divide-slate-100 border border-slate-100 rounded-xl px-3">
+                      ${clientDocs.map(doc => `
+                        <div class="py-2 flex items-center justify-between gap-3">
+                          <div class="min-w-0">
+                            <p class="text-xs font-bold text-slate-800 truncate">${doc.doc_title}</p>
+                            <p class="text-[11px] text-slate-400">${doc.doc_category || "General"} • ${getUserName(doc.uploaded_by)}</p>
+                          </div>
+                          <a href="${doc.file_url}" target="_blank" rel="noopener noreferrer" class="text-xs font-bold px-2.5 py-1 rounded border border-slate-300 text-slate-700 hover:bg-slate-50 shrink-0">
+                            Drive
+                          </a>
                         </div>
-                        <a href="${doc.file_url}" target="_blank" rel="noopener noreferrer" class="text-xs font-bold px-3 py-1 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50">
-                          ${isAr ? "فتح في Drive" : "Open in Drive"}
-                        </a>
-                      </div>
-                    `).join("")}
+                      `).join("")}
+                      ${clientDocs.length === 0 ? `<p class="py-3 text-xs text-slate-400 text-center">${isAr ? "لا توجد مستندات." : "No documents."}</p>` : ""}
+                    </div>
                   </div>
                 </div>
               ` : ""}
@@ -1853,27 +1898,28 @@
         : employeeScopedTasks.filter(t => t.stage === state.taskStageFilter);
 
       const counterScopeLabel = full
-        ? (state.taskEmployeeFilter === "ALL" ? (isAr ? "كل مهام المكتب" : "All Office Tasks") : `${getUserName(state.taskEmployeeFilter)}`)
+        ? (state.taskEmployeeFilter === "ALL" ? (isAr ? "المراحل" : "Stages") : `${getUserName(state.taskEmployeeFilter)}`)
         : `${state.currentUser?.full_name || ""}`;
 
       return `
-        <div class="space-y-6">
-          <div class="flex flex-wrap items-center justify-between gap-3 no-print">
-            <div class="flex items-center gap-2 flex-wrap">
+        <div class="space-y-5">
+          <div class="bg-white rounded-xl border border-slate-200 p-3.5 flex flex-wrap items-center justify-between gap-3 no-print">
+            <div class="flex items-center gap-2">
               ${full ? `
-                <select id="taskEmployeeFilterSelect" class="rounded-xl border border-slate-300 px-3 py-2 text-xs font-bold bg-white">
+                <select id="taskEmployeeFilterSelect" class="rounded-xl border border-slate-300 px-3 py-1.5 text-xs font-bold bg-white">
                   <option value="ALL" ${state.taskEmployeeFilter === "ALL" ? "selected" : ""}>${t("All Employees")}</option>
                   ${state.users.map(u => `<option value="${u.id}" ${String(state.taskEmployeeFilter) === String(u.id) ? "selected" : ""}>${u.full_name}</option>`).join("")}
                 </select>
               ` : ""}
+              <span class="text-xs font-bold px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700">${list.length}</span>
             </div>
             <div class="flex items-center gap-2">
-              <button type="button" onclick="window.print()" class="px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-slate-800 text-xs font-bold hover:bg-slate-50">
-                ${t("Print / Save PDF")} (${list.length})
+              <button type="button" onclick="window.print()" class="px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-slate-800 text-xs font-bold">
+                ${t("Print / Save PDF")}
               </button>
               ${full ? `
-                <button type="button" data-open-modal="task" class="open-modal-btn px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800">
-                  ${isAr ? "+ مهمة جديدة" : "+ New Task"}
+                <button type="button" data-open-modal="task" class="open-modal-btn px-3.5 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800">
+                  ${isAr ? "+ مهمة" : "+ Task"}
                 </button>
               ` : ""}
             </div>
@@ -1882,55 +1928,58 @@
           ${renderStageCounters(employeeScopedTasks, counterScopeLabel)}
 
           <div class="bg-white rounded-xl border border-slate-200 overflow-hidden no-print">
-            <div class="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
-              <h3 class="text-sm font-extrabold text-slate-900">
-                ${state.taskStageFilter === "ALL" ? (full ? t("Active Remaining Tasks") : t("My Active Tasks")) : `${stageLabel(state.taskStageFilter)}`}
-              </h3>
-              <span class="text-xs font-bold px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700">${list.length}</span>
-            </div>
-            <div class="divide-y divide-slate-100">
-              ${list.map((tItem, idx) => {
-                const urlMatch = (tItem.details || "").match(/https?:\/\/\S+/);
-                const driveLink = urlMatch ? urlMatch[0] : "";
-                return `
-                  <div class="p-4 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:bg-slate-50/60 transition">
-                    <div class="space-y-1">
-                      <div class="flex items-center gap-2 flex-wrap">
-                        <span class="text-xs font-bold text-slate-400">#${idx + 1}</span>
-                        <span class="text-xs font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-700">${getClientLabel(tItem.client_id)}</span>
-                        <span class="text-xs font-bold px-2 py-0.5 rounded-full border ${stageBadgeClass(tItem.stage)}">${stageLabel(tItem.stage)}</span>
-                      </div>
-                      <h4 class="text-sm font-bold text-slate-900">${tItem.title}</h4>
-                      ${tItem.details ? `<p class="text-xs text-slate-600 whitespace-pre-line">${tItem.details}</p>` : ""}
-                      <p class="text-xs text-slate-400">
-                        ${isAr ? "المسؤول:" : "Assignee:"} <strong class="text-slate-700">${getUserName(tItem.assigned_to)}</strong>
-                        ${tItem.due_date ? ` • ${tItem.due_date}` : ""}
-                      </p>
-                    </div>
-
-                    <div class="flex items-center gap-2 flex-wrap shrink-0">
-                      <select data-task-id="${tItem.id}" class="task-stage-select rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-bold bg-white cursor-pointer">
-                        ${TASK_STAGES.map(st => `<option value="${st}" ${tItem.stage === st ? "selected" : ""}>${stageLabel(st)}</option>`).join("")}
-                      </select>
-                      <button type="button" data-task-id="${tItem.id}" class="attach-drive-btn text-xs font-bold px-2.5 py-1.5 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-100">
-                        ${driveLink ? (isAr ? "Drive" : "Drive") : (isAr ? "+ Drive" : "+ Drive")}
-                      </button>
-                      ${full ? `
-                        <select data-task-id="${tItem.id}" class="reassign-task-select text-xs border border-slate-300 rounded-lg px-2 py-1.5 bg-white cursor-pointer">
-                          ${state.users.map(u => `<option value="${u.id}" ${String(u.id) === String(tItem.assigned_to) ? "selected" : ""}>${u.full_name}</option>`).join("")}
-                        </select>
-                        <button type="button" data-task-id="${tItem.id}" class="edit-task-btn text-xs font-bold px-2.5 py-1.5 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-100">
-                          ${isAr ? "تعديل" : "Edit"}
-                        </button>
-                        <button type="button" data-task-id="${tItem.id}" class="delete-task-btn text-xs font-bold px-2.5 py-1.5 rounded-lg border border-red-200 text-red-700 hover:bg-red-50">
-                          ${isAr ? "حذف" : "Delete"}
-                        </button>
-                      ` : ""}
-                    </div>
-                  </div>
-                `;
-              }).join("")}
-              ${list.length === 0 ? `<p class="text-center text-sm text-slate-400 py-8">${isAr ? "لا توجد مهام." : "No tasks found."}</p>` : ""}
+            <div class="overflow-x-auto">
+              <table class="w-full text-start border-collapse text-sm">
+                <thead>
+                  <tr class="bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-500">
+                    <th class="py-2.5 px-3.5">${isAr ? "العميل" : "Client"}</th>
+                    <th class="py-2.5 px-3.5">${isAr ? "المهمة" : "Task"}</th>
+                    <th class="py-2.5 px-3.5">${isAr ? "المسؤول" : "Assignee"}</th>
+                    <th class="py-2.5 px-3.5">${isAr ? "المرحلة" : "Stage"}</th>
+                    <th class="py-2.5 px-3.5 text-end">${isAr ? "إجراء" : "Actions"}</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                  ${list.map(tItem => {
+                    const urlMatch = (tItem.details || "").match(/https?:\/\/\S+/);
+                    const driveLink = urlMatch ? urlMatch[0] : "";
+                    const cleanDetailText = (tItem.details || "").replace(/\n?Drive Link:\s*https?:\/\/\S+/gi, "").trim();
+                    return `
+                      <tr class="hover:bg-slate-50/70">
+                        <td class="py-3 px-3.5 font-bold text-slate-800 whitespace-nowrap">${getClientLabel(tItem.client_id)}</td>
+                        <td class="py-3 px-3.5">
+                          <p class="font-bold text-slate-900">${tItem.title}</p>
+                          ${cleanDetailText ? `<p class="text-xs text-slate-500 mt-0.5">${cleanDetailText}</p>` : ""}
+                          ${tItem.due_date ? `<span class="text-[11px] text-slate-400">${tItem.due_date}</span>` : ""}
+                        </td>
+                        <td class="py-3 px-3.5 text-xs font-bold text-slate-700 whitespace-nowrap">
+                          ${full ? `
+                            <select data-task-id="${tItem.id}" class="reassign-task-select text-xs border border-slate-300 rounded-lg px-2 py-1 bg-white">
+                              ${state.users.map(u => `<option value="${u.id}" ${String(u.id) === String(tItem.assigned_to) ? "selected" : ""}>${u.full_name}</option>`).join("")}
+                            </select>
+                          ` : getUserName(tItem.assigned_to)}
+                        </td>
+                        <td class="py-3 px-3.5 whitespace-nowrap">
+                          <select data-task-id="${tItem.id}" class="task-stage-select rounded-lg border px-2 py-1 text-xs font-bold cursor-pointer ${stageBadgeClass(tItem.stage)}">
+                            ${TASK_STAGES.map(st => `<option value="${st}" ${tItem.stage === st ? "selected" : ""}>${stageLabel(st)}</option>`).join("")}
+                          </select>
+                        </td>
+                        <td class="py-3 px-3.5 text-end whitespace-nowrap">
+                          <div class="inline-flex items-center gap-1.5">
+                            ${driveLink ? `<a href="${driveLink}" target="_blank" rel="noopener noreferrer" class="text-xs font-bold px-2 py-1 rounded border border-indigo-200 text-indigo-700">Drive</a>` : ""}
+                            <button type="button" data-task-id="${tItem.id}" class="attach-drive-btn text-xs font-bold px-2 py-1 rounded border border-slate-300 text-slate-700">${isAr ? "رابط" : "Link"}</button>
+                            ${full ? `
+                              <button type="button" data-task-id="${tItem.id}" class="edit-task-btn text-xs font-bold px-2 py-1 rounded border border-slate-300 text-slate-700">${isAr ? "تعديل" : "Edit"}</button>
+                              <button type="button" data-task-id="${tItem.id}" class="delete-task-btn text-xs font-bold px-2 py-1 rounded border border-red-200 text-red-700">${isAr ? "حذف" : "Del"}</button>
+                            ` : ""}
+                          </div>
+                        </td>
+                      </tr>
+                    `;
+                  }).join("")}
+                  ${list.length === 0 ? `<tr><td colspan="5" class="py-8 text-center text-xs text-slate-400">${isAr ? "لا توجد مهام." : "No tasks."}</td></tr>` : ""}
+                </tbody>
+              </table>
             </div>
           </div>
 
@@ -1940,13 +1989,11 @@
                 <p class="text-xs font-bold uppercase text-slate-600">${t("El Adl Accounting Office System")}</p>
                 <h2 class="text-xl font-bold text-slate-900 mt-1">${isAr ? "تقرير المهام" : "Tasks Report"} (${list.length})</h2>
               </div>
-              <div class="text-end text-xs">
-                <p>${new Date().toISOString().slice(0, 10)}</p>
-              </div>
+              <div class="text-end text-xs"><p>${new Date().toISOString().slice(0, 10)}</p></div>
             </div>
             <table class="w-full text-start border-collapse text-xs">
               <thead>
-                <tr class="border-b-2 border-slate-800 font-bold text-slate-900 uppercase">
+                <tr class="border-b-2 border-slate-800 font-bold text-slate-900">
                   <th class="py-2 pe-2">#</th>
                   <th class="py-2 pe-3">${isAr ? "العميل" : "Client"}</th>
                   <th class="py-2 pe-3">${isAr ? "المهمة" : "Task"}</th>
@@ -1957,11 +2004,11 @@
               <tbody class="divide-y divide-slate-200">
                 ${list.map((tItem, idx) => `
                   <tr>
-                    <td class="py-2.5 pe-2 font-bold">${idx + 1}</td>
-                    <td class="py-2.5 pe-3 font-semibold">${getClientLabel(tItem.client_id)}</td>
-                    <td class="py-2.5 pe-3">${tItem.title}</td>
-                    <td class="py-2.5 pe-3">${getUserName(tItem.assigned_to)}</td>
-                    <td class="py-2.5 font-semibold">${stageLabel(tItem.stage)}</td>
+                    <td class="py-2 pe-2 font-bold">${idx + 1}</td>
+                    <td class="py-2 pe-3 font-semibold">${getClientLabel(tItem.client_id)}</td>
+                    <td class="py-2 pe-3">${tItem.title}</td>
+                    <td class="py-2 pe-3">${getUserName(tItem.assigned_to)}</td>
+                    <td class="py-2 font-semibold">${stageLabel(tItem.stage)}</td>
                   </tr>
                 `).join("")}
               </tbody>
@@ -1993,76 +2040,69 @@
       const settledPeriodAmount = visibleExpenses.filter(x => x.is_settled).reduce((s, x) => s + (Number(x.amount) || 0), 0);
 
       return `
-        <div class="space-y-6">
-          <div class="bg-white rounded-xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3 no-print">
-            <div class="flex items-center gap-2 flex-wrap">
-              <label class="text-xs font-bold text-slate-600">${isAr ? "من:" : "From:"}</label>
-              <input id="expenseDateFromInput" type="date" value="${state.expenseDateFrom}" class="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white" />
-              <label class="text-xs font-bold text-slate-600">${isAr ? "إلى:" : "To:"}</label>
-              <input id="expenseDateToInput" type="date" value="${state.expenseDateTo}" class="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white" />
-              ${(state.expenseDateFrom || state.expenseDateTo) ? `<button id="clearExpenseDateBtn" type="button" class="text-xs font-bold px-2.5 py-1.5 rounded-lg border border-slate-300">${t("Reset")}</button>` : ""}
+        <div class="space-y-5">
+          <div class="grid grid-cols-3 gap-3 screen-only-control">
+            <div class="bg-white rounded-xl border border-slate-200 px-4 py-3">
+              <p class="text-xs text-slate-500">${isAr ? "الإجمالي" : "Total"}</p>
+              <p class="text-lg font-extrabold text-slate-900">${totalPeriodAmount.toLocaleString()} ${unit}</p>
             </div>
-            <div class="flex items-center gap-2">
-              <button type="button" onclick="window.print()" class="px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-slate-800 text-xs font-bold">${t("Print / Save PDF")}</button>
-              <button type="button" data-open-modal="expense" class="open-modal-btn px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800">
-                ${isAr ? "+ إضافة مصروف" : "+ New Expense"}
-              </button>
+            <div class="bg-white rounded-xl border border-amber-200 px-4 py-3">
+              <p class="text-xs text-amber-700">${isAr ? "غير مسوى" : "Unsettled"}</p>
+              <p class="text-lg font-extrabold text-amber-900">${openPeriodAmount.toLocaleString()} ${unit}</p>
+            </div>
+            <div class="bg-white rounded-xl border border-emerald-200 px-4 py-3">
+              <p class="text-xs text-emerald-700">${isAr ? "مسوى" : "Settled"}</p>
+              <p class="text-lg font-extrabold text-emerald-900">${settledPeriodAmount.toLocaleString()} ${unit}</p>
             </div>
           </div>
 
-          <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 screen-only-control">
-            <div class="bg-white rounded-xl border border-slate-200 p-4">
-              <p class="text-xs font-semibold text-slate-500">${isAr ? "إجمالي الفترة" : "Period Total"}</p>
-              <p class="text-xl font-extrabold text-slate-900 mt-1">${totalPeriodAmount.toLocaleString()} ${unit}</p>
+          <div class="bg-white rounded-xl border border-slate-200 p-3.5 flex flex-wrap items-center justify-between gap-3 no-print">
+            <div class="flex items-center gap-2 flex-wrap">
+              <input id="expenseDateFromInput" type="date" value="${state.expenseDateFrom}" class="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white" />
+              <span class="text-xs text-slate-400">←</span>
+              <input id="expenseDateToInput" type="date" value="${state.expenseDateTo}" class="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white" />
+              ${(state.expenseDateFrom || state.expenseDateTo) ? `<button id="clearExpenseDateBtn" type="button" class="text-xs font-bold px-2.5 py-1 rounded-lg border border-slate-300">${t("Reset")}</button>` : ""}
             </div>
-            <div class="bg-amber-50 rounded-xl border border-amber-200 p-4">
-              <p class="text-xs font-semibold text-amber-800">${isAr ? "غير مسوى على العميل" : "Unsettled on Client"}</p>
-              <p class="text-xl font-extrabold text-amber-950 mt-1">${openPeriodAmount.toLocaleString()} ${unit}</p>
-            </div>
-            <div class="bg-emerald-50 rounded-xl border border-emerald-200 p-4">
-              <p class="text-xs font-semibold text-emerald-800">${isAr ? "مسوى على العميل" : "Settled on Client"}</p>
-              <p class="text-xl font-extrabold text-emerald-950 mt-1">${settledPeriodAmount.toLocaleString()} ${unit}</p>
+            <div class="flex items-center gap-2">
+              <button type="button" onclick="window.print()" class="px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-slate-800 text-xs font-bold">${t("Print / Save PDF")}</button>
+              <button type="button" data-open-modal="expense" class="open-modal-btn px-3.5 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800">
+                ${isAr ? "+ مصروف" : "+ Expense"}
+              </button>
             </div>
           </div>
 
           <div class="bg-white rounded-xl border border-slate-200 overflow-hidden screen-only-control">
             <div class="overflow-x-auto">
-              <table class="w-full text-start border-collapse">
+              <table class="w-full text-start border-collapse text-sm">
                 <thead>
-                  <tr class="bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-600 uppercase">
+                  <tr class="bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-500">
                     <th class="py-2.5 px-3.5">${isAr ? "التاريخ" : "Date"}</th>
                     <th class="py-2.5 px-3.5">${isAr ? "العميل" : "Client"}</th>
                     <th class="py-2.5 px-3.5">${isAr ? "الموظف" : "Employee"}</th>
-                    <th class="py-2.5 px-3.5">${isAr ? "النوع" : "Type"}</th>
-                    <th class="py-2.5 px-3.5">${isAr ? "الحالة" : "Status"}</th>
                     <th class="py-2.5 px-3.5">${isAr ? "البيان" : "Details"}</th>
                     <th class="py-2.5 px-3.5 text-end">${isAr ? "المبلغ" : "Amount"}</th>
-                    ${auditor ? `<th class="py-2.5 px-3.5 text-end no-print">${isAr ? "مراجعة" : "Audit"}</th>` : ""}
+                    ${auditor ? `<th class="py-2.5 px-3.5 text-end no-print">${isAr ? "تعديل" : "Edit"}</th>` : ""}
                   </tr>
                 </thead>
-                <tbody class="divide-y divide-slate-100 text-sm">
+                <tbody class="divide-y divide-slate-100">
                   ${visibleExpenses.map(ex => {
                     const rUrl = extractReceiptUrl(ex);
                     const descText = cleanExpenseDescription(ex);
                     return `
-                    <tr class="hover:bg-slate-50/70">
-                      <td class="py-3 px-3.5 text-xs text-slate-500 whitespace-nowrap">${ex.expense_date || ""}</td>
-                      <td class="py-3 px-3.5 font-bold text-slate-800">${getClientLabel(ex.client_id)}</td>
-                      <td class="py-3 px-3.5 text-slate-600">${getUserName(ex.employee_id)}</td>
-                      <td class="py-3 px-3.5 whitespace-nowrap"><span class="text-xs font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-700">${expenseTypeLabel(ex.expense_type)}</span></td>
-                      <td class="py-3 px-3.5 whitespace-nowrap">
-                        <span class="text-[11px] font-bold px-2 py-0.5 rounded-full border ${ex.is_settled ? "bg-emerald-50 text-emerald-700 border-emerald-200" : "bg-amber-50 text-amber-700 border-amber-200"}">
-                          ${ex.is_settled ? (isAr ? "مسوى" : "Settled") : (isAr ? "غير مسوى" : "Unsettled")}
-                        </span>
-                      </td>
-                      <td class="py-3 px-3.5 text-slate-600">
-                        <div>${descText || "—"}</div>
-                        ${rUrl ? `<button type="button" data-receipt-url="${encodeURIComponent(rUrl)}" class="open-receipt-btn inline-block mt-1 text-xs font-bold text-indigo-700 underline">${isAr ? "فتح الإيصال" : "Open Receipt"}</button>` : ""}
-                      </td>
-                      <td class="py-3 px-3.5 text-end font-extrabold text-slate-900 whitespace-nowrap">${Number(ex.amount || 0).toLocaleString()} ${unit}</td>
-                      ${auditor ? `<td class="py-3 px-3.5 text-end no-print"><button type="button" data-expense-id="${ex.id}" class="review-expense-btn text-xs font-bold px-2.5 py-1 rounded border border-slate-300">${isAr ? "تعديل" : "Edit"}</button></td>` : ""}
-                    </tr>
-                  `}).join("")}
+                      <tr class="hover:bg-slate-50/70">
+                        <td class="py-2.5 px-3.5 text-xs text-slate-500 whitespace-nowrap">${ex.expense_date || ""}</td>
+                        <td class="py-2.5 px-3.5 font-bold text-slate-800">${getClientLabel(ex.client_id)}</td>
+                        <td class="py-2.5 px-3.5 text-xs text-slate-600 whitespace-nowrap">${getUserName(ex.employee_id)}</td>
+                        <td class="py-2.5 px-3.5 text-xs text-slate-600">
+                          <span class="font-bold text-slate-700">${expenseTypeLabel(ex.expense_type)}:</span>
+                          <span>${descText || "—"}</span>
+                          ${rUrl ? `<button type="button" data-receipt-url="${encodeURIComponent(rUrl)}" class="open-receipt-btn ms-2 font-bold text-indigo-700 underline">${isAr ? "إيصال" : "Receipt"}</button>` : ""}
+                        </td>
+                        <td class="py-2.5 px-3.5 text-end font-extrabold text-slate-900 whitespace-nowrap">${Number(ex.amount || 0).toLocaleString()} ${unit}</td>
+                        ${auditor ? `<td class="py-2.5 px-3.5 text-end no-print"><button type="button" data-expense-id="${ex.id}" class="review-expense-btn text-xs font-bold px-2 py-1 rounded border border-slate-300">${isAr ? "تعديل" : "Edit"}</button></td>` : ""}
+                      </tr>
+                    `;
+                  }).join("")}
                 </tbody>
               </table>
             </div>
@@ -2091,86 +2131,69 @@
       const balanceDiff = custodyGiven - totalExpensesLogged;
 
       return `
-        <div class="space-y-6">
-          <div class="bg-white rounded-xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3 no-print">
-            <div class="flex items-center gap-2.5 flex-wrap">
+        <div class="space-y-5">
+          <div class="grid grid-cols-3 gap-3">
+            <div class="bg-white rounded-xl border border-slate-200 px-4 py-3">
+              <p class="text-xs text-slate-500">${isAr ? "العهد" : "Custody"}</p>
+              <p class="text-lg font-extrabold text-slate-900">${custodyGiven.toLocaleString()} ${unit}</p>
+            </div>
+            <div class="bg-white rounded-xl border border-slate-200 px-4 py-3">
+              <p class="text-xs text-slate-500">${isAr ? "المصروف" : "Spent"}</p>
+              <p class="text-lg font-extrabold text-slate-900">${totalExpensesLogged.toLocaleString()} ${unit}</p>
+            </div>
+            <div class="bg-white rounded-xl border px-4 py-3 ${balanceDiff >= 0 ? "border-indigo-200" : "border-amber-200"}">
+              <p class="text-xs ${balanceDiff >= 0 ? "text-indigo-700" : "text-amber-800"}">${balanceDiff >= 0 ? (isAr ? "متبقي عهدة" : "Remaining") : (isAr ? "مستحق له" : "Due")}</p>
+              <p class="text-lg font-extrabold text-slate-900">${balanceDiff.toLocaleString()} ${unit}</p>
+            </div>
+          </div>
+
+          <div class="bg-white rounded-xl border border-slate-200 p-3.5 flex flex-wrap items-center justify-between gap-3 no-print">
+            <div class="flex items-center gap-2 flex-wrap">
               ${canCustody ? `
-                <select id="employeeStatementSelect" class="rounded-xl border border-slate-300 px-3 py-2 text-xs font-bold bg-white">
+                <select id="employeeStatementSelect" class="rounded-xl border border-slate-300 px-3 py-1.5 text-xs font-bold bg-white">
                   ${state.users.map(u => `<option value="${u.id}" ${String(u.id) === String(targetUser?.id) ? "selected" : ""}>${u.full_name}</option>`).join("")}
                 </select>
               ` : ""}
-              <label class="text-xs font-bold text-slate-600">${isAr ? "من:" : "From:"}</label>
               <input id="empStmtDateFromInput" type="date" value="${state.employeeStatementDateFrom}" class="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white" />
-              <label class="text-xs font-bold text-slate-600">${isAr ? "إلى:" : "To:"}</label>
+              <span class="text-xs text-slate-400">←</span>
               <input id="empStmtDateToInput" type="date" value="${state.employeeStatementDateTo}" class="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white" />
-              ${(state.employeeStatementDateFrom || state.employeeStatementDateTo) ? `<button id="clearEmpStmtDateBtn" type="button" class="text-xs font-bold px-2.5 py-1.5 rounded-lg border border-slate-300">${t("Reset")}</button>` : ""}
+              ${(state.employeeStatementDateFrom || state.employeeStatementDateTo) ? `<button id="clearEmpStmtDateBtn" type="button" class="text-xs font-bold px-2.5 py-1 rounded-lg border border-slate-300">${t("Reset")}</button>` : ""}
             </div>
             <div class="flex items-center gap-2">
               ${canCustody ? `
-                <button type="button" data-open-modal="custody" class="open-modal-btn px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800">
-                  ${isAr ? "+ تسجيل عهدة" : "+ Record Custody"}
+                <button type="button" data-open-modal="custody" class="open-modal-btn px-3.5 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800">
+                  ${isAr ? "+ عهدة" : "+ Custody"}
                 </button>
               ` : ""}
-              <button type="button" onclick="window.print()" class="px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-slate-800 text-xs font-bold">${t("Print / Save PDF")}</button>
+              <button type="button" onclick="window.print()" class="px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-slate-800 text-xs font-bold">${t("Print / Save PDF")}</button>
             </div>
           </div>
 
-          <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
             <div class="bg-white rounded-xl border border-slate-200 p-4">
-              <p class="text-xs font-semibold text-slate-500">${isAr ? "العهد المستلمة" : "Custody Taken"}</p>
-              <p class="text-2xl font-extrabold text-slate-900 mt-1">${custodyGiven.toLocaleString()} ${unit}</p>
-            </div>
-            <div class="bg-white rounded-xl border border-slate-200 p-4">
-              <p class="text-xs font-semibold text-slate-500">${isAr ? "المصروفات المنفقة" : "Expenses Spent"}</p>
-              <p class="text-2xl font-extrabold text-slate-900 mt-1">${totalExpensesLogged.toLocaleString()} ${unit}</p>
-            </div>
-            <div class="rounded-xl border p-4 ${balanceDiff >= 0 ? "bg-indigo-50 border-indigo-200" : "bg-amber-50 border-amber-200"}">
-              <p class="text-xs font-bold ${balanceDiff >= 0 ? "text-indigo-700" : "text-amber-800"}">${balanceDiff >= 0 ? (isAr ? "متبقي عهدة مع الموظف" : "Remaining Custody") : (isAr ? "مستحق للموظف" : "Due to Employee")}</p>
-              <p class="text-2xl font-extrabold mt-1">${balanceDiff.toLocaleString()} ${unit}</p>
-            </div>
-          </div>
-
-          <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <div class="bg-white rounded-xl border border-slate-200 p-5">
-              <h3 class="text-sm font-extrabold text-slate-900 mb-3">${isAr ? `العهد المستلمة (${empCustody.length})` : `Custody Taken (${empCustody.length})`}</h3>
+              <h3 class="text-xs font-extrabold uppercase text-slate-600 mb-3">${isAr ? `العهد (${empCustody.length})` : `Custody (${empCustody.length})`}</h3>
               <table class="w-full text-start border-collapse text-sm">
-                <thead>
-                  <tr class="border-b border-slate-200 text-xs font-bold text-slate-500 uppercase">
-                    <th class="py-2 pe-3">${isAr ? "التاريخ" : "Date"}</th>
-                    <th class="py-2 pe-3">${isAr ? "ملاحظات" : "Notes"}</th>
-                    <th class="py-2 text-end">${isAr ? "المبلغ" : "Amount"}</th>
-                  </tr>
-                </thead>
                 <tbody class="divide-y divide-slate-100">
                   ${empCustody.map(c => `
                     <tr>
-                      <td class="py-2.5 pe-3 text-xs text-slate-500">${c.custody_date || ""}</td>
-                      <td class="py-2.5 pe-3 text-slate-600">${c.notes || "—"}</td>
-                      <td class="py-2.5 text-end font-extrabold">${Number(c.amount || 0).toLocaleString()} ${unit}</td>
+                      <td class="py-2 pe-3 text-xs text-slate-500 whitespace-nowrap">${c.custody_date || ""}</td>
+                      <td class="py-2 pe-3 text-xs text-slate-700">${c.notes || "—"}</td>
+                      <td class="py-2 text-end font-extrabold whitespace-nowrap">${Number(c.amount || 0).toLocaleString()} ${unit}</td>
                     </tr>
                   `).join("")}
                 </tbody>
               </table>
             </div>
 
-            <div class="bg-white rounded-xl border border-slate-200 p-5">
-              <h3 class="text-sm font-extrabold text-slate-900 mb-3">${isAr ? `المصروفات المنفقة (${empExpenses.length})` : `Expenses Spent (${empExpenses.length})`}</h3>
+            <div class="bg-white rounded-xl border border-slate-200 p-4">
+              <h3 class="text-xs font-extrabold uppercase text-slate-600 mb-3">${isAr ? `المصروفات (${empExpenses.length})` : `Expenses (${empExpenses.length})`}</h3>
               <table class="w-full text-start border-collapse text-sm">
-                <thead>
-                  <tr class="border-b border-slate-200 text-xs font-bold text-slate-500 uppercase">
-                    <th class="py-2 pe-3">${isAr ? "التاريخ" : "Date"}</th>
-                    <th class="py-2 pe-3">${isAr ? "العميل" : "Client"}</th>
-                    <th class="py-2 pe-3">${isAr ? "التفاصيل" : "Details"}</th>
-                    <th class="py-2 text-end">${isAr ? "المبلغ" : "Amount"}</th>
-                  </tr>
-                </thead>
                 <tbody class="divide-y divide-slate-100">
                   ${empExpenses.map(ex => `
                     <tr>
-                      <td class="py-2.5 pe-3 text-xs text-slate-500">${ex.expense_date || ""}</td>
-                      <td class="py-2.5 pe-3 font-bold text-slate-800">${getClientLabel(ex.client_id)}</td>
-                      <td class="py-2.5 pe-3 text-slate-600">${cleanExpenseDescription(ex) || ex.expense_type || "—"}</td>
-                      <td class="py-2.5 text-end font-extrabold">${Number(ex.amount || 0).toLocaleString()} ${unit}</td>
+                      <td class="py-2 pe-3 text-xs text-slate-500 whitespace-nowrap">${ex.expense_date || ""}</td>
+                      <td class="py-2 pe-3 text-xs font-bold text-slate-800">${getClientLabel(ex.client_id)}</td>
+                      <td class="py-2 text-end font-extrabold whitespace-nowrap">${Number(ex.amount || 0).toLocaleString()} ${unit}</td>
                     </tr>
                   `).join("")}
                 </tbody>
@@ -2206,14 +2229,6 @@
         isWithinDateRange(e.expense_date, state.statementDateFrom, state.statementDateTo)
       );
 
-      const employeeBreakdown = state.users
-        .map(u => {
-          const rows = dateFilteredClientExpenses.filter(e => String(e.employee_id) === String(u.id));
-          const total = rows.reduce((s, x) => s + (Number(x.amount) || 0), 0);
-          return { user: u, count: rows.length, total };
-        })
-        .filter(item => item.total > 0 || String(item.user.id) === String(state.statementEmployeeFilter));
-
       const cExpenses = state.statementEmployeeFilter !== "ALL"
         ? dateFilteredClientExpenses.filter(e => String(e.employee_id) === String(state.statementEmployeeFilter))
         : dateFilteredClientExpenses;
@@ -2222,7 +2237,6 @@
         ? getUserName(state.statementEmployeeFilter)
         : t("All Employees");
 
-      const filteredEmployeeTotal = cExpenses.reduce((s, x) => s + (Number(x.amount) || 0), 0);
       const clientReceipts = cExpenses.filter(e => Boolean(extractReceiptUrl(e)));
       const openExpenses = cExpenses.filter(e => !e.is_settled);
       const openExpensesTotal = openExpenses.reduce((s, x) => s + (Number(x.amount) || 0), 0);
@@ -2254,85 +2268,70 @@
         : (isAr ? "كل الفترات" : "All Dates");
 
       return `
-        <div class="space-y-6">
-          <div class="bg-white rounded-xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3 no-print">
-            <div class="flex items-center gap-2.5 flex-wrap flex-1">
+        <div class="space-y-5">
+          <div class="bg-white rounded-xl border border-slate-200 p-3.5 flex flex-wrap items-center justify-between gap-3 no-print">
+            <div class="flex items-center gap-2 flex-wrap flex-1">
               <input
                 id="statementSearchInput"
                 type="text"
                 value="${state.statementSearchQuery}"
-                placeholder="${isAr ? "ابحث باسم الشركة أو الكود..." : "Search company name or code..."}"
-                class="w-full sm:w-48 rounded-xl border border-slate-300 px-3 py-1.5 text-sm bg-white"
+                placeholder="${isAr ? "بحث عميل..." : "Search client..."}"
+                class="w-40 rounded-xl border border-slate-300 px-3 py-1.5 text-xs bg-white"
               />
-              <select id="statementClientSelect" class="rounded-xl border border-slate-300 px-3 py-1.5 text-sm font-bold bg-white">
+              <select id="statementClientSelect" class="rounded-xl border border-slate-300 px-3 py-1.5 text-xs font-bold bg-white">
                 ${matchingClients.map(c => `<option value="${c.id}" ${String(c.id) === String(client.id) ? "selected" : ""}>${c.client_code} - ${c.company_name}</option>`).join("")}
               </select>
               <select id="statementEmployeeSelect" class="rounded-xl border border-slate-300 px-3 py-1.5 text-xs font-bold bg-white">
                 <option value="ALL" ${state.statementEmployeeFilter === "ALL" ? "selected" : ""}>${t("All Employees")}</option>
                 ${state.users.map(u => `<option value="${u.id}" ${String(state.statementEmployeeFilter) === String(u.id) ? "selected" : ""}>${u.full_name}</option>`).join("")}
               </select>
-              <label class="text-xs font-bold text-slate-600">${isAr ? "من:" : "From:"}</label>
-              <input id="statementDateFromInput" type="date" value="${state.statementDateFrom}" class="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white" />
-              <label class="text-xs font-bold text-slate-600">${isAr ? "إلى:" : "To:"}</label>
-              <input id="statementDateToInput" type="date" value="${state.statementDateTo}" class="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white" />
+              <input id="statementDateFromInput" type="date" value="${state.statementDateFrom}" class="rounded-lg border border-slate-300 px-2 py-1.5 text-xs bg-white" />
+              <input id="statementDateToInput" type="date" value="${state.statementDateTo}" class="rounded-lg border border-slate-300 px-2 py-1.5 text-xs bg-white" />
               ${(state.statementDateFrom || state.statementDateTo || state.statementEmployeeFilter !== "ALL") ? `
-                <button id="clearStatementDateBtn" type="button" class="text-xs font-bold px-2.5 py-1.5 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50">
-                  ${t("Reset")}
-                </button>
+                <button id="clearStatementDateBtn" type="button" class="text-xs font-bold px-2.5 py-1 rounded-lg border border-slate-300">${t("Reset")}</button>
               ` : ""}
             </div>
             <div class="flex items-center gap-2 flex-wrap">
               ${full && openExpenses.length > 0 ? `
-                <button id="settleAllClientExpensesBtn" data-client-id="${client.id}" type="button" class="px-3 py-1.5 rounded-xl bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 transition">
-                  ${isAr ? `تسوية مصروفات العميل (${openExpensesTotal.toLocaleString()} ${unit})` : `Settle Expenses (${openExpensesTotal.toLocaleString()} ${unit})`}
+                <button id="settleAllClientExpensesBtn" data-client-id="${client.id}" type="button" class="px-3 py-1.5 rounded-xl bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800">
+                  ${isAr ? "تسوية المصروفات" : "Settle Expenses"}
                 </button>
               ` : ""}
-              <button id="downloadReceiptsPdfBtn" type="button" class="px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-slate-800 text-xs font-bold hover:bg-slate-50 transition">
-                ${isAr ? `تحميل الإيصالات PDF (${clientReceipts.length})` : `Receipts PDF (${clientReceipts.length})`}
+              <button id="downloadReceiptsPdfBtn" type="button" class="px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-slate-800 text-xs font-bold">
+                ${isAr ? `الإيصالات PDF (${clientReceipts.length})` : `Receipts PDF (${clientReceipts.length})`}
               </button>
-              <button onclick="window.print()" class="px-3.5 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 transition">
+              <button onclick="window.print()" class="px-3.5 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-bold">
                 ${t("Print / Save PDF")}
               </button>
             </div>
           </div>
 
-          <div class="bg-white rounded-xl border border-slate-200 p-4 space-y-3 screen-only-control no-print">
-            <div class="flex items-center justify-between flex-wrap gap-2">
-              <h3 class="text-xs font-bold uppercase tracking-wide text-slate-600">
-                ${isAr ? `صرف كل موظف على ${client.company_name} (${periodText})` : `Spending per Employee on ${client.company_name} (${periodText})`}
-              </h3>
-              <button
-                type="button"
-                data-emp-filter="ALL"
-                class="emp-summary-card text-xs font-bold px-3 py-1 rounded-lg border transition cursor-pointer ${
-                  state.statementEmployeeFilter === "ALL"
-                    ? "bg-slate-900 text-white border-slate-900"
-                    : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
-                }"
-              >
-                ${t("All Employees")} (${dateFilteredClientExpenses.reduce((s, x) => s + (Number(x.amount) || 0), 0).toLocaleString()} ${unit})
-              </button>
+          <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 screen-only-control">
+            <div class="bg-white rounded-xl border border-slate-200 px-4 py-3">
+              <p class="text-xs text-slate-500">${t("Office Fees")}</p>
+              <p class="text-lg font-extrabold text-slate-900">${officeFees.toLocaleString()} ${unit}</p>
+              ${full ? `
+                <div class="mt-1.5 flex gap-1.5">
+                  <input id="updateFeesInput" type="number" step="0.01" value="${officeFees}" class="w-24 rounded border border-slate-300 px-2 py-0.5 text-xs bg-white" />
+                  <button id="saveFeesBtn" data-client-id="${client.id}" class="px-2 py-0.5 rounded bg-slate-800 text-white text-xs font-bold">${isAr ? "حفظ" : "Save"}</button>
+                </div>
+              ` : ""}
             </div>
-            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-              ${employeeBreakdown.map(item => {
-                const active = String(state.statementEmployeeFilter) === String(item.user.id);
-                return `
-                  <button
-                    type="button"
-                    data-emp-filter="${item.user.id}"
-                    class="emp-summary-card text-start rounded-xl border p-3 transition cursor-pointer ${
-                      active
-                        ? "bg-indigo-50 border-indigo-400 ring-2 ring-indigo-600"
-                        : "bg-slate-50 border-slate-200 hover:bg-white"
-                    }"
-                  >
-                    <p class="text-xs font-bold text-slate-800 truncate">${item.user.full_name}</p>
-                    <p class="text-base font-extrabold text-slate-900 mt-1">${item.total.toLocaleString()} ${unit}</p>
-                    <p class="text-[11px] text-slate-500 mt-0.5">${item.count} ${isAr ? "بند مصروف" : "expense item(s)"}</p>
-                  </button>
-                `;
-              }).join("")}
+            <div class="bg-white rounded-xl border border-slate-200 px-4 py-3">
+              <p class="text-xs text-slate-500">${t("Unsettled Client Expenses")}</p>
+              <p class="text-lg font-extrabold text-slate-900">${openExpensesTotal.toLocaleString()} ${unit}</p>
+              <p class="text-[11px] text-emerald-700">${t("Settled Expenses:")} ${settledExpensesTotal.toLocaleString()} ${unit}</p>
             </div>
+            ${full ? `
+              <div class="bg-white rounded-xl border border-emerald-200 px-4 py-3">
+                <p class="text-xs text-emerald-700">${t("Paid by Client")}</p>
+                <p class="text-lg font-extrabold text-emerald-900">${paidAmount.toLocaleString()} ${unit}</p>
+              </div>
+              <div class="bg-white rounded-xl border px-4 py-3 ${remainingAmount > 0 ? "border-amber-200" : "border-indigo-200"}">
+                <p class="text-xs ${remainingAmount > 0 ? "text-amber-800" : "text-indigo-700"}">${t("Remaining Balance")}</p>
+                <p class="text-lg font-extrabold text-slate-900">${remainingAmount.toLocaleString()} ${unit}</p>
+              </div>
+            ` : ""}
           </div>
 
           <div class="print-only-report bg-white py-3 space-y-5">
@@ -2426,166 +2425,87 @@
             </div>
           </div>
 
-          <div class="bg-white rounded-xl border border-slate-200 p-6 space-y-6 screen-only-control">
-            <div class="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 pb-4">
+          <div class="bg-white rounded-xl border border-slate-200 p-5 space-y-6 screen-only-control">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
               <div>
-                <p class="text-xs font-extrabold uppercase text-indigo-600">${full ? (isAr ? "كشف حساب مالي شامل" : "Confidential — Full Access Statement") : "Audit Statement"}</p>
-                <h2 class="text-xl font-extrabold text-slate-900 mt-1">${client.company_name} (${client.client_code})</h2>
-                <p class="text-xs text-slate-500 mt-0.5">${isAr ? "ملف ضريبي:" : "Tax No:"} ${client.tax_number || "—"} • ${isAr ? "مأمورية:" : "Tax Office:"} ${client.tax_office || "—"}</p>
+                <h2 class="text-lg font-extrabold text-slate-900">${client.company_name} <span class="text-xs font-bold text-indigo-600">(${client.client_code})</span></h2>
+                <p class="text-xs text-slate-500">${isAr ? "ملف ضريبي:" : "Tax No:"} ${client.tax_number || "—"} • ${isAr ? "مأمورية:" : "Tax Office:"} ${client.tax_office || "—"}</p>
               </div>
               <div class="text-end">
-                <p class="text-xs text-slate-500">${isAr ? "الإجمالي الكلي (الأتعاب + المصروفات غير المسواة)" : "Grand Total (Fees + Unsettled Expenses)"}</p>
-                <p class="text-2xl font-extrabold text-slate-900">${grandTotal.toLocaleString()} ${unit}</p>
-                <p class="text-xs text-emerald-700 font-bold mt-0.5">${t("Settled Expenses:")} ${settledExpensesTotal.toLocaleString()} ${unit}</p>
-                ${state.statementEmployeeFilter !== "ALL" ? `<p class="text-xs text-indigo-700 font-bold mt-1">${selectedEmpName}: ${filteredEmployeeTotal.toLocaleString()} ${unit}</p>` : ""}
+                <span class="text-xs text-slate-500">${isAr ? "الإجمالي:" : "Total:"}</span>
+                <strong class="text-lg font-extrabold text-slate-900 ms-1">${grandTotal.toLocaleString()} ${unit}</strong>
               </div>
-            </div>
-
-            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-              <div class="p-4 rounded-xl bg-slate-50 border border-slate-200">
-                <p class="text-xs font-bold text-slate-500">${t("Office Fees")}</p>
-                <p class="text-lg font-extrabold text-slate-900 mt-1">${officeFees.toLocaleString()} ${unit}</p>
-                ${full ? `
-                  <div class="mt-2 flex gap-2">
-                    <input id="updateFeesInput" type="number" step="0.01" value="${officeFees}" class="w-28 rounded-lg border border-slate-300 px-2 py-1 text-xs bg-white" />
-                    <button id="saveFeesBtn" data-client-id="${client.id}" class="px-2.5 py-1 rounded-lg bg-slate-800 text-white text-xs font-bold">${isAr ? "تحديث" : "Update"}</button>
-                  </div>
-                ` : ""}
-              </div>
-
-              <div class="p-4 rounded-xl bg-slate-50 border border-slate-200">
-                <p class="text-xs font-bold text-slate-500">${state.statementEmployeeFilter !== "ALL" ? `${selectedEmpName}` : t("Unsettled Client Expenses")}</p>
-                <p class="text-lg font-extrabold text-slate-900 mt-1">${(state.statementEmployeeFilter !== "ALL" ? filteredEmployeeTotal : openExpensesTotal).toLocaleString()} ${unit}</p>
-                <p class="text-xs text-emerald-700 mt-1">${t("Settled Expenses:")} ${settledExpensesTotal.toLocaleString()} ${unit}</p>
-              </div>
-
-              ${full ? `
-                <div class="p-4 rounded-xl bg-emerald-50 border border-emerald-200">
-                  <p class="text-xs font-bold text-emerald-700">${t("Paid by Client")}</p>
-                  <p class="text-lg font-extrabold text-emerald-900 mt-1">${paidAmount.toLocaleString()} ${unit}</p>
-                  <p class="text-xs text-emerald-700 mt-1">${clientPaymentsList.length} ${isAr ? "دفعة مسجلة بالتواريخ" : "dated payment(s)"}</p>
-                </div>
-                <div class="p-4 rounded-xl border ${remainingAmount > 0 ? "bg-amber-50 border-amber-200" : "bg-indigo-50 border-indigo-200"}">
-                  <p class="text-xs font-bold ${remainingAmount > 0 ? "text-amber-800" : "text-indigo-700"}">${t("Remaining Balance")}</p>
-                  <p class="text-lg font-extrabold ${remainingAmount > 0 ? "text-amber-950" : "text-indigo-900"} mt-1">${remainingAmount.toLocaleString()} ${unit}</p>
-                  <p class="text-xs ${remainingAmount > 0 ? "text-amber-700" : "text-indigo-700"} mt-1">${grandTotal.toLocaleString()} − ${paidAmount.toLocaleString()}</p>
-                </div>
-              ` : ""}
             </div>
 
             ${full ? `
-              <div class="rounded-xl border border-slate-200 p-4 bg-slate-50/70 space-y-4">
-                <div class="flex items-center justify-between flex-wrap gap-2">
-                  <h3 class="text-sm font-extrabold text-slate-900">${isAr ? `دفعات العميل بالتواريخ — ${client.company_name}` : `Client Payments History — ${client.company_name}`}</h3>
-                  <span class="text-xs font-bold px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800">
-                    ${isAr ? `إجمالي المدفوع: ${paidAmount.toLocaleString()} ${unit}` : `Total Paid: ${paidAmount.toLocaleString()} ${unit}`}
-                  </span>
-                </div>
-
-                <form id="addPaymentForm" class="grid grid-cols-1 sm:grid-cols-4 gap-3 bg-white p-3.5 rounded-xl border border-slate-200">
+              <div class="space-y-3">
+                <h3 class="text-xs font-extrabold uppercase text-slate-600">${isAr ? "الدفعات" : "Payments"}</h3>
+                <form id="addPaymentForm" class="grid grid-cols-1 sm:grid-cols-4 gap-2 bg-slate-50 p-3 rounded-xl">
                   <input type="hidden" name="client_id" value="${client.id}" />
-                  <div>
-                    <label class="block text-[11px] font-bold text-slate-600 mb-1">${isAr ? "قيمة الدفعة الجديدة *" : "New Payment Amount *"}</label>
-                    <input name="amount" type="number" step="0.01" value="${state.newPayment.amount}" placeholder="${isAr ? "مثال: 10000" : "e.g., 10000"}" class="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm" required />
-                  </div>
-                  <div>
-                    <label class="block text-[11px] font-bold text-slate-600 mb-1">${isAr ? "تاريخ الدفعة *" : "Payment Date *"}</label>
-                    <input name="payment_date" type="date" value="${state.newPayment.payment_date}" class="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm" required />
-                  </div>
-                  <div>
-                    <label class="block text-[11px] font-bold text-slate-600 mb-1">${isAr ? "ملاحظات (اختياري)" : "Notes (Optional)"}</label>
-                    <input name="notes" value="${state.newPayment.notes}" placeholder="${isAr ? "تحويل / نقدي / شيك" : "Transfer / Cash / Check"}" class="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm" />
-                  </div>
-                  <div class="flex items-end">
-                    <button type="submit" class="w-full py-2 px-3 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 transition">
-                      ${isAr ? "+ إضافة دفعة وتحديث الرصيد" : "+ Add Payment & Deduct"}
-                    </button>
-                  </div>
+                  <input name="amount" type="number" step="0.01" value="${state.newPayment.amount}" placeholder="${isAr ? "مبلغ الدفعة" : "Amount"}" class="rounded-lg border border-slate-300 px-3 py-1.5 text-xs bg-white" required />
+                  <input name="payment_date" type="date" value="${state.newPayment.payment_date}" class="rounded-lg border border-slate-300 px-3 py-1.5 text-xs bg-white" required />
+                  <input name="notes" value="${state.newPayment.notes}" placeholder="${isAr ? "ملاحظات" : "Notes"}" class="rounded-lg border border-slate-300 px-3 py-1.5 text-xs bg-white" />
+                  <button type="submit" class="py-1.5 px-3 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800">
+                    ${isAr ? "+ إضافة دفعة" : "+ Add Payment"}
+                  </button>
                 </form>
 
-                <div class="overflow-x-auto rounded-xl border border-slate-200 bg-white">
-                  <table class="w-full text-start border-collapse">
-                    <thead>
-                      <tr class="border-b border-slate-200 text-xs font-bold text-slate-500 uppercase">
-                        <th class="py-2 px-3">#</th>
-                        <th class="py-2 px-3">${isAr ? "تاريخ الدفعة" : "Date"}</th>
-                        <th class="py-2 px-3">${isAr ? "ملاحظات" : "Notes"}</th>
-                        <th class="py-2 px-3 text-end">${isAr ? "المبلغ المدفوع" : "Amount"}</th>
-                        <th class="py-2 px-3 text-end">${isAr ? "حذف" : "Delete"}</th>
-                      </tr>
-                    </thead>
-                    <tbody class="divide-y divide-slate-100 text-sm">
-                      ${clientPaymentsList.map((p, idx) => `
+                <div class="overflow-x-auto border border-slate-100 rounded-xl">
+                  <table class="w-full text-start border-collapse text-xs">
+                    <tbody class="divide-y divide-slate-100">
+                      ${clientPaymentsList.map(p => `
                         <tr>
-                          <td class="py-2.5 px-3 text-xs font-bold text-slate-600">${idx + 1}</td>
-                          <td class="py-2.5 px-3 text-xs font-bold text-slate-800">${p.payment_date || "—"}</td>
-                          <td class="py-2.5 px-3 text-slate-600">${p.notes || "—"}</td>
-                          <td class="py-2.5 px-3 text-end font-extrabold text-emerald-700">${Number(p.amount || 0).toLocaleString()} ${unit}</td>
-                          <td class="py-2.5 px-3 text-end">
-                            <button type="button" data-payment-id="${p.id}" class="delete-payment-btn text-xs font-bold px-2 py-0.5 rounded border border-red-200 text-red-700 hover:bg-red-50">
-                              ${isAr ? "حذف" : "Delete"}
+                          <td class="py-2 px-3 font-bold text-slate-700 whitespace-nowrap">${p.payment_date || "—"}</td>
+                          <td class="py-2 px-3 text-slate-600">${p.notes || "—"}</td>
+                          <td class="py-2 px-3 text-end font-extrabold text-emerald-700 whitespace-nowrap">${Number(p.amount || 0).toLocaleString()} ${unit}</td>
+                          <td class="py-2 px-3 text-end w-16">
+                            <button type="button" data-payment-id="${p.id}" class="delete-payment-btn text-xs font-bold text-red-700 hover:underline">
+                              ${isAr ? "حذف" : "Del"}
                             </button>
                           </td>
                         </tr>
                       `).join("")}
-                      ${clientPaymentsList.length === 0 ? `
-                        <tr><td colspan="5" class="py-4 text-center text-xs text-slate-400">${isAr ? "لم يتم تسجيل دفعات مجدولة بالتواريخ لهذا العميل بعد." : "No dated payments recorded yet for this client."}</td></tr>
-                      ` : ""}
+                      ${clientPaymentsList.length === 0 ? `<tr><td colspan="4" class="py-3 text-center text-slate-400">${isAr ? "لا توجد دفعات." : "No payments."}</td></tr>` : ""}
                     </tbody>
                   </table>
                 </div>
               </div>
             ` : ""}
 
-            <div>
-              <h3 class="text-sm font-extrabold text-slate-900 uppercase mb-3">
-                ${isAr ? `مصروفات العميل — ${selectedEmpName} (${cExpenses.length})` : `Client Expenses List — ${selectedEmpName} (${cExpenses.length})`}
-              </h3>
-              <div class="overflow-x-auto rounded-xl border border-slate-200">
-                <table class="w-full text-start border-collapse">
-                  <thead>
-                    <tr class="bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-600 uppercase">
-                      <th class="py-2.5 px-3">${isAr ? "التاريخ" : "Date"}</th>
-                      <th class="py-2.5 px-3">${isAr ? "الموظف" : "Employee"}</th>
-                      <th class="py-2.5 px-3">${isAr ? "النوع" : "Type"}</th>
-                      <th class="py-2.5 px-3">${isAr ? "التفاصيل والإيصال" : "Details & Receipt"}</th>
-                      <th class="py-2.5 px-3 text-end">${isAr ? "المبلغ" : "Amount"}</th>
-                      <th class="py-2.5 px-3 text-end">${isAr ? "التسوية" : "Settlement"}</th>
-                    </tr>
-                  </thead>
-                  <tbody class="divide-y divide-slate-100 text-sm">
+            <div class="space-y-2.5">
+              <h3 class="text-xs font-extrabold uppercase text-slate-600">${isAr ? `المصروفات (${cExpenses.length})` : `Expenses (${cExpenses.length})`}</h3>
+              <div class="overflow-x-auto border border-slate-100 rounded-xl">
+                <table class="w-full text-start border-collapse text-xs">
+                  <tbody class="divide-y divide-slate-100">
                     ${cExpenses.map(it => {
                       const rUrl = extractReceiptUrl(it);
                       const descText = cleanExpenseDescription(it);
                       return `
-                        <tr class="${it.is_settled ? "bg-emerald-50/40" : "hover:bg-slate-50/60"}">
-                          <td class="py-3 px-3 text-xs text-slate-500 whitespace-nowrap">${it.expense_date || "—"}</td>
-                          <td class="py-3 px-3 font-bold text-slate-800 whitespace-nowrap">${getUserName(it.employee_id)}</td>
-                          <td class="py-3 px-3 whitespace-nowrap">
-                            <span class="text-xs font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-700">${expenseTypeLabel(it.expense_type)}</span>
+                        <tr class="${it.is_settled ? "bg-emerald-50/30" : ""}">
+                          <td class="py-2.5 px-3 text-slate-500 whitespace-nowrap">${it.expense_date || "—"}</td>
+                          <td class="py-2.5 px-3 font-bold text-slate-800 whitespace-nowrap">${getUserName(it.employee_id)}</td>
+                          <td class="py-2.5 px-3 text-slate-700">
+                            <span class="${it.is_settled ? "line-through text-slate-400" : ""}">${descText || expenseTypeLabel(it.expense_type)}</span>
+                            ${rUrl ? `<button type="button" data-receipt-url="${encodeURIComponent(rUrl)}" class="open-receipt-btn ms-2 font-bold text-indigo-700 underline">${isAr ? "إيصال" : "Receipt"}</button>` : ""}
                           </td>
-                          <td class="py-3 px-3 text-slate-700">
-                            <span class="${it.is_settled ? "line-through text-slate-400" : ""}">${descText || "—"}</span>
-                            ${rUrl ? ` • <button type="button" data-receipt-url="${encodeURIComponent(rUrl)}" class="open-receipt-btn text-xs text-indigo-700 font-bold underline">${isAr ? "إيصال" : "Receipt"}</button>` : ""}
-                          </td>
-                          <td class="py-3 px-3 text-end font-extrabold text-slate-900 whitespace-nowrap">${Number(it.amount || 0).toLocaleString()} ${unit}</td>
-                          <td class="py-3 px-3 text-end whitespace-nowrap">
+                          <td class="py-2.5 px-3 text-end font-extrabold text-slate-900 whitespace-nowrap">${Number(it.amount || 0).toLocaleString()} ${unit}</td>
+                          <td class="py-2.5 px-3 text-end whitespace-nowrap">
                             ${full ? `
                               <button
                                 type="button"
                                 data-expense-id="${it.id}"
                                 data-next-settled="${!it.is_settled}"
-                                class="toggle-expense-settled-btn text-xs font-bold px-2.5 py-1 rounded border ${
+                                class="toggle-expense-settled-btn font-bold px-2 py-0.5 rounded border ${
                                   it.is_settled
-                                    ? "bg-white text-slate-600 border-slate-300 hover:bg-slate-50"
-                                    : "bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100"
+                                    ? "bg-white text-slate-600 border-slate-300"
+                                    : "bg-emerald-50 text-emerald-700 border-emerald-200"
                                 }"
                               >
-                                ${it.is_settled ? (isAr ? "فك التسوية" : "Unsettle") : (isAr ? "تسوية" : "Settle")}
+                                ${it.is_settled ? (isAr ? "فك" : "Undo") : (isAr ? "تسوية" : "Settle")}
                               </button>
                             ` : `
-                              <span class="text-xs font-bold ${it.is_settled ? "text-emerald-700" : "text-amber-700"}">
-                                ${it.is_settled ? (isAr ? "مسوى" : "Settled") : (isAr ? "غير مسوى" : "Unsettled")}
+                              <span class="font-bold ${it.is_settled ? "text-emerald-700" : "text-amber-700"}">
+                                ${it.is_settled ? (isAr ? "مسوى" : "Settled") : (isAr ? "غير مسوى" : "Open")}
                               </span>
                             `}
                           </td>
@@ -2597,49 +2517,39 @@
               </div>
             </div>
 
-            <div>
-              <h3 class="text-sm font-extrabold text-slate-900 uppercase mb-3">${isAr ? `المهام المكتملة للعميل (${autoCompletedTasks.length})` : `Completed Tasks for Client (${autoCompletedTasks.length})`}</h3>
-              <table class="w-full text-start border-collapse text-sm">
-                <thead>
-                  <tr class="border-b border-slate-200 text-xs font-bold text-slate-500 uppercase">
-                    <th class="py-2.5 pe-4">${isAr ? "العمل المنجز" : "Task"}</th>
-                    <th class="py-2.5 pe-4">${isAr ? "بواسطة" : "Completed By"}</th>
-                    <th class="py-2.5">${isAr ? "الحالة" : "Stage"}</th>
-                  </tr>
-                </thead>
-                <tbody class="divide-y divide-slate-100">
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-1">
+              <div class="space-y-2">
+                <h3 class="text-xs font-extrabold uppercase text-slate-600">${isAr ? `المهام المكتملة (${autoCompletedTasks.length})` : `Completed Tasks (${autoCompletedTasks.length})`}</h3>
+                <div class="border border-slate-100 rounded-xl divide-y divide-slate-100 px-3 text-xs">
                   ${autoCompletedTasks.map(task => `
-                    <tr>
-                      <td class="py-2.5 pe-4 font-bold text-slate-800">${task.title}</td>
-                      <td class="py-2.5 pe-4 font-bold text-indigo-700">${getUserName(task.assigned_to)}</td>
-                      <td class="py-2.5"><span class="text-xs px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 font-bold">${stageLabel("Completed")}</span></td>
-                    </tr>
+                    <div class="py-2 flex items-center justify-between gap-2">
+                      <span class="font-bold text-slate-800 truncate">${task.title}</span>
+                      <span class="text-indigo-700 font-bold shrink-0">${getUserName(task.assigned_to)}</span>
+                    </div>
                   `).join("")}
-                </tbody>
-              </table>
-            </div>
+                  ${autoCompletedTasks.length === 0 ? `<p class="py-3 text-center text-slate-400">—</p>` : ""}
+                </div>
+              </div>
 
-            <div>
-              <h3 class="text-sm font-extrabold text-slate-900 uppercase mb-3">${isAr ? "بنود إضافية يدوية" : "Additional Manual Statement Items"}</h3>
-              <form id="addStatementItemForm" class="grid grid-cols-1 sm:grid-cols-4 gap-2.5 bg-slate-50 p-3.5 rounded-xl border border-slate-200 mb-4">
-                <input type="hidden" name="client_id" value="${client.id}" />
-                <input name="requirement_title" value="${state.newStatementItem.requirement_title}" placeholder="${isAr ? "بند / متطلب" : "Requirement / Item"}" class="sm:col-span-2 rounded-lg border border-slate-300 px-3 py-1.5 text-sm bg-white" required />
-                <select name="completed_by" class="rounded-lg border border-slate-300 px-3 py-1.5 text-sm bg-white">
-                  ${state.users.map(u => `<option value="${u.id}" ${String(state.newStatementItem.completed_by) === String(u.id) ? "selected" : ""}>${u.full_name}</option>`).join("")}
-                </select>
-                <button type="submit" class="rounded-lg bg-slate-900 text-white text-sm font-bold py-1.5 hover:bg-slate-800">${isAr ? "إضافة بند" : "Add Item"}</button>
-              </form>
-              <table class="w-full text-start border-collapse text-sm">
-                <tbody class="divide-y divide-slate-100">
+              <div class="space-y-2">
+                <h3 class="text-xs font-extrabold uppercase text-slate-600">${isAr ? "بنود يدوية" : "Manual Items"}</h3>
+                <form id="addStatementItemForm" class="flex gap-2">
+                  <input type="hidden" name="client_id" value="${client.id}" />
+                  <input name="requirement_title" value="${state.newStatementItem.requirement_title}" placeholder="${isAr ? "بند جديد" : "New item"}" class="flex-1 rounded-lg border border-slate-300 px-2.5 py-1 text-xs bg-white" required />
+                  <select name="completed_by" class="rounded-lg border border-slate-300 px-2 py-1 text-xs bg-white">
+                    ${state.users.map(u => `<option value="${u.id}" ${String(state.newStatementItem.completed_by) === String(u.id) ? "selected" : ""}>${u.full_name}</option>`).join("")}
+                  </select>
+                  <button type="submit" class="px-3 py-1 rounded-lg bg-slate-900 text-white text-xs font-bold">${isAr ? "+" : "+"}</button>
+                </form>
+                <div class="border border-slate-100 rounded-xl divide-y divide-slate-100 px-3 text-xs">
                   ${cItems.map(item => `
-                    <tr>
-                      <td class="py-2.5 pe-4 text-xs text-slate-500">${item.item_date || ""}</td>
-                      <td class="py-2.5 pe-4 font-bold text-slate-800">${item.requirement_title}</td>
-                      <td class="py-2.5 pe-4 font-bold text-indigo-700">${getUserName(item.completed_by)}</td>
-                    </tr>
+                    <div class="py-2 flex items-center justify-between gap-2">
+                      <span class="font-bold text-slate-800 truncate">${item.requirement_title}</span>
+                      <span class="text-slate-500 shrink-0">${getUserName(item.completed_by)}</span>
+                    </div>
                   `).join("")}
-                </tbody>
-              </table>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -2654,20 +2564,20 @@
       const editingUser = state.editingUserId ? state.users.find(u => String(u.id) === String(state.editingUserId)) : null;
 
       return `
-        <div class="space-y-6">
+        <div class="space-y-5">
           <div class="flex justify-end">
             <button type="button" data-open-modal="user" class="open-modal-btn px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800">
-              ${isAr ? "+ إضافة مستخدم" : "+ New User"}
+              ${isAr ? "+ مستخدم جديد" : "+ New User"}
             </button>
           </div>
 
           ${editingUser ? `
             <form id="editUserForm" class="bg-white rounded-xl border border-indigo-200 p-5 grid grid-cols-1 sm:grid-cols-4 gap-3.5">
               <div class="sm:col-span-4">
-                <h3 class="text-sm font-extrabold text-slate-900">${isAr ? "تعديل مستخدم:" : "Edit User:"} ${editingUser.full_name}</h3>
+                <h3 class="text-sm font-extrabold text-slate-900">${isAr ? "تعديل:" : "Edit:"} ${editingUser.full_name}</h3>
               </div>
               <div>
-                <label class="block text-xs font-bold text-slate-600 mb-1">${isAr ? "الاسم الكامل *" : "Full Name *"}</label>
+                <label class="block text-xs font-bold text-slate-600 mb-1">${isAr ? "الاسم *" : "Name *"}</label>
                 <input name="full_name" value="${state.editUserForm.full_name}" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" required />
               </div>
               <div>
@@ -2701,7 +2611,7 @@
             <div class="overflow-x-auto">
               <table class="w-full text-start border-collapse text-sm">
                 <thead>
-                  <tr class="bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-600 uppercase">
+                  <tr class="bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-500">
                     <th class="py-2.5 px-3.5">${isAr ? "الاسم" : "Name"}</th>
                     <th class="py-2.5 px-3.5">${t("Username")}</th>
                     <th class="py-2.5 px-3.5">${t("Password")}</th>
@@ -2717,7 +2627,7 @@
                         <td class="py-3 px-3.5 font-bold text-slate-900">${u.full_name}</td>
                         <td class="py-3 px-3.5 text-xs font-mono text-slate-700">${u.username || "—"}</td>
                         <td class="py-3 px-3.5 text-xs font-mono text-slate-600">${u.password || "—"}</td>
-                        <td class="py-3 px-3.5"><span class="text-xs font-bold px-2.5 py-1 rounded-full ${isAdel ? "bg-indigo-50 text-indigo-700" : "bg-slate-100 text-slate-700"}">${u.role}</span></td>
+                        <td class="py-3 px-3.5"><span class="text-xs font-bold px-2.5 py-0.5 rounded-full ${isAdel ? "bg-indigo-50 text-indigo-700" : "bg-slate-100 text-slate-700"}">${u.role}</span></td>
                         <td class="py-3 px-3.5 text-end">
                           <div class="inline-flex items-center gap-1.5">
                             <button type="button" data-user-id="${u.id}" class="edit-user-btn text-xs font-bold px-2.5 py-1 rounded border border-slate-300">${isAr ? "تعديل" : "Edit"}</button>
@@ -2755,27 +2665,25 @@
       else if (state.activeTab === "users") bodyHtml = renderUsers();
 
       root.innerHTML = `
-        <div class="min-h-screen flex">
-          ${renderSidebar()}
-          <div class="flex-1 flex flex-col min-w-0">
-            ${renderTopBar()}
-            <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
-              ${state.notice ? `
-                <div class="mb-4 px-4 py-3 rounded-xl text-sm font-bold border no-print ${
-                  state.notice.type === "error"
-                    ? "bg-red-50 text-red-700 border-red-200"
-                    : "bg-emerald-50 text-emerald-700 border-emerald-200"
-                }">
-                  ${state.notice.message}
-                </div>
-              ` : ""}
-              ${state.loading ? `
-                <div class="bg-white rounded-xl border border-slate-200 p-10 text-center text-sm text-slate-500">
-                  ${t("Loading data from Supabase...")}
-                </div>
-              ` : bodyHtml}
-            </main>
-          </div>
+        <div class="min-h-screen flex flex-col">
+          ${renderAutoSidebar()}
+          ${renderTopBar()}
+          <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
+            ${state.notice ? `
+              <div class="mb-4 px-4 py-3 rounded-xl text-sm font-bold border no-print ${
+                state.notice.type === "error"
+                  ? "bg-red-50 text-red-700 border-red-200"
+                  : "bg-emerald-50 text-emerald-700 border-emerald-200"
+              }">
+                ${state.notice.message}
+              </div>
+            ` : ""}
+            ${state.loading ? `
+              <div class="bg-white rounded-xl border border-slate-200 p-10 text-center text-sm text-slate-500">
+                ${t("Loading data from Supabase...")}
+              </div>
+            ` : bodyHtml}
+          </main>
         </div>
         ${renderModal()}
       `;
@@ -2806,26 +2714,34 @@
         logoutBtn.addEventListener("click", handleLogout);
       }
 
+      const edgeHoverZone = document.getElementById("edgeHoverZone");
+      if (edgeHoverZone) {
+        edgeHoverZone.addEventListener("mouseenter", showAutoSidebar);
+        edgeHoverZone.addEventListener("click", () => {
+          state.sidebarVisible = !state.sidebarVisible;
+          render();
+        });
+      }
+
+      const autoNavDrawer = document.getElementById("autoNavDrawer");
+      if (autoNavDrawer) {
+        autoNavDrawer.addEventListener("mouseenter", showAutoSidebar);
+        autoNavDrawer.addEventListener("mouseleave", scheduleHideAutoSidebar);
+      }
+
       const openSidebarBtn = document.getElementById("openSidebarBtn");
       if (openSidebarBtn) {
         openSidebarBtn.addEventListener("click", () => {
-          state.sidebarOpenMobile = true;
+          state.sidebarVisible = !state.sidebarVisible;
           render();
         });
       }
 
-      const closeSidebarBtn = document.getElementById("closeSidebarBtn");
-      if (closeSidebarBtn) {
-        closeSidebarBtn.addEventListener("click", () => {
-          state.sidebarOpenMobile = false;
-          render();
-        });
-      }
-
-      const sidebarBackdrop = document.getElementById("sidebarBackdrop");
-      if (sidebarBackdrop) {
-        sidebarBackdrop.addEventListener("click", () => {
-          state.sidebarOpenMobile = false;
+      const togglePinSidebarBtn = document.getElementById("togglePinSidebarBtn");
+      if (togglePinSidebarBtn) {
+        togglePinSidebarBtn.addEventListener("click", () => {
+          state.sidebarPinned = !state.sidebarPinned;
+          state.sidebarVisible = state.sidebarPinned;
           render();
         });
       }
@@ -2833,7 +2749,9 @@
       document.querySelectorAll(".nav-btn").forEach(btn => {
         btn.addEventListener("click", () => {
           state.activeTab = btn.dataset.tab;
-          state.sidebarOpenMobile = false;
+          if (!state.sidebarPinned) {
+            state.sidebarVisible = false;
+          }
           render();
         });
       });
@@ -2842,6 +2760,7 @@
         btn.addEventListener("click", () => {
           state.selectedStatementClientId = btn.dataset.openStmtClient;
           state.activeTab = "statement";
+          if (!state.sidebarPinned) state.sidebarVisible = false;
           render();
         });
       });
@@ -3162,13 +3081,6 @@
           render();
         });
       }
-
-      document.querySelectorAll(".emp-summary-card").forEach(btn => {
-        btn.addEventListener("click", () => {
-          state.statementEmployeeFilter = btn.dataset.empFilter || "ALL";
-          render();
-        });
-      });
 
       const statementDateFromInput = document.getElementById("statementDateFromInput");
       if (statementDateFromInput) {
