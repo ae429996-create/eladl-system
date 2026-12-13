@@ -1572,6 +1572,7 @@
         { id: "employee_statement", label: t("Employee Statement") }
       ];
       if (canStmt) navItems.push({ id: "statement", label: t("Client Statement") });
+      if (canStmt) navItems.push({ id: "reports", label: isAr ? "التقارير" : "Reports" });
       if (full) navItems.push({ id: "users", label: t("Users & Access") });
 
       const hiddenOffsetClass = isAr ? "translate-x-full opacity-0 pointer-events-none" : "-translate-x-full opacity-0 pointer-events-none";
@@ -1645,7 +1646,8 @@
         expenses: t("Expenses"),
         employee_statement: t("Employee Statement"),
         statement: t("Client Statement"),
-        users: t("Users & Access")
+        users: t("Users & Access"),
+        reports: isAr ? "التقارير المالية" : "Financial Reports"
       };
 
       return `
@@ -1667,6 +1669,11 @@
             </div>
 
             <div class="flex items-center gap-2 flex-wrap">
+              <span class="hidden sm:inline-flex items-center gap-2 text-xs font-bold px-3 py-1.5 rounded-lg bg-slate-900 text-white">
+                <span class="w-5 h-5 rounded-full bg-white/20 flex items-center justify-center text-[10px]">${(state.currentUser?.full_name || "?").trim().charAt(0)}</span>
+                ${state.currentUser?.full_name || ""}
+                <span class="text-white/60 font-semibold">· ${state.currentUser?.role || ""}</span>
+              </span>
               <button type="button" class="toggle-lang-btn text-xs font-bold px-3 py-1.5 rounded-lg border border-slate-300 bg-slate-50 text-slate-800 hover:bg-slate-100">
                 ${isAr ? "English" : "عربي"}
               </button>
@@ -2030,6 +2037,8 @@
           ` : ""}
 
           ${renderStageCounters(visibleTasks, full ? (isAr ? "مراحل المكتب" : "Office Stages") : (state.currentUser?.full_name || ""), "tasks")}
+
+          ${renderTaxCalendarCard()}
 
           <div class="bg-white rounded-xl border border-slate-200 p-4">
             <div class="flex flex-col sm:flex-row gap-3">
@@ -3212,6 +3221,166 @@
       `;
     }
 
+    // ---------- Egyptian tax calendar (recurring deadlines) ----------
+    const TAX_DEADLINES = [
+      { ar: "إقرار ضريبة القيمة المضافة (شهري)", en: "VAT return (monthly)", rule: "monthly", day: "last" },
+      { ar: "تسوية ضريبة كسب العمل (شهري)", en: "Payroll tax settlement (monthly)", rule: "monthly", day: 15 },
+      { ar: "نموذج 41 خصم وإضافة (ربع سنوي)", en: "Withholding form 41 (quarterly)", rule: "quarterly", months: [1, 4, 7, 10], day: "last" },
+      { ar: "إقرار ضريبة الدخل للأفراد (سنوي)", en: "Individuals income tax return (annual)", rule: "annual", month: 3, day: 31 },
+      { ar: "إقرار ضريبة الدخل للشركات (سنوي)", en: "Corporate income tax return (annual)", rule: "annual", month: 4, day: 30 }
+    ];
+
+    function lastDayOfMonth(y, m) { return new Date(y, m, 0).getDate(); }
+
+    function getUpcomingTaxDeadlines(daysAhead = 45) {
+      const today = new Date(); today.setHours(0, 0, 0, 0);
+      const limit = new Date(today); limit.setDate(limit.getDate() + daysAhead);
+      const out = [];
+      for (let offset = 0; offset <= 2; offset++) {
+        const base = new Date(today.getFullYear(), today.getMonth() + offset, 1);
+        const y = base.getFullYear(); const m = base.getMonth() + 1;
+        TAX_DEADLINES.forEach(d => {
+          let applies = d.rule === "monthly" || (d.rule === "quarterly" && d.months.includes(m)) || (d.rule === "annual" && d.month === m);
+          if (!applies) return;
+          const day = d.day === "last" ? lastDayOfMonth(y, m) : Math.min(d.day, lastDayOfMonth(y, m));
+          const date = new Date(y, m - 1, day);
+          if (date >= today && date <= limit) {
+            out.push({ ...d, date, days: Math.round((date - today) / 86400000) });
+          }
+        });
+      }
+      return out.sort((a, b) => a.date - b.date);
+    }
+
+    function renderTaxCalendarCard() {
+      const isAr = state.lang === "ar";
+      const items = getUpcomingTaxDeadlines(45);
+      const fmt = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+      return `
+        <div class="bg-white rounded-xl border border-slate-200 p-4">
+          <div class="flex items-center justify-between mb-3">
+            <h3 class="text-sm font-extrabold text-slate-900">${isAr ? "🗓️ المواعيد الضريبية القادمة (45 يوم)" : "🗓️ Upcoming tax deadlines (45 days)"}</h3>
+            <span class="text-[11px] text-slate-400">${isAr ? "مواعيد قياسية — راجع أي مد رسمي من المصلحة" : "Standard dates — check for official extensions"}</span>
+          </div>
+          ${items.length === 0 ? `<p class="text-xs text-slate-500">${isAr ? "لا توجد مواعيد قريبة." : "No upcoming deadlines."}</p>` : `
+            <div class="divide-y divide-slate-100">
+              ${items.map(it => `
+                <div class="flex items-center justify-between py-2 text-xs">
+                  <span class="font-bold text-slate-800">${isAr ? it.ar : it.en}</span>
+                  <span class="flex items-center gap-2">
+                    <span class="font-mono text-slate-600">${fmt(it.date)}</span>
+                    <span class="px-2 py-0.5 rounded-full font-bold ${it.days <= 7 ? "bg-red-50 text-red-700" : it.days <= 15 ? "bg-amber-50 text-amber-800" : "bg-slate-100 text-slate-600"}">
+                      ${it.days === 0 ? (isAr ? "اليوم" : "Today") : (isAr ? `بعد ${it.days} يوم` : `in ${it.days} days`)}
+                    </span>
+                  </span>
+                </div>`).join("")}
+            </div>`}
+        </div>
+      `;
+    }
+
+    // ---------- Financial reports ----------
+    function renderReports() {
+      if (!canViewStatement()) {
+        return `<div class="bg-white rounded-xl border border-slate-200 p-10 text-center"><h2 class="text-lg font-bold text-slate-900">Restricted</h2></div>`;
+      }
+      const isAr = state.lang === "ar";
+      const unit = isAr ? "ج.م" : "EGP";
+      const money = v => `${(Math.round(v * 100) / 100).toLocaleString()} ${unit}`;
+      const now = new Date();
+      if (!state.reportMonth) state.reportMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+      const inMonth = d => String(d || "").slice(0, 7) === state.reportMonth;
+
+      const monthPayments = state.paymentEntries.filter(p => inMonth(p.payment_date));
+      const monthExpenses = state.expenses.filter(e => inMonth(e.expense_date));
+      const monthCustody = state.custodyEntries.filter(c => inMonth(c.custody_date));
+      const sum = (arr, f = x => x.amount) => arr.reduce((s, x) => s + (Number(f(x)) || 0), 0);
+
+      const byType = {};
+      monthExpenses.forEach(e => { byType[e.expense_type] = (byType[e.expense_type] || 0) + (Number(e.amount) || 0); });
+      const byEmp = {};
+      monthExpenses.forEach(e => { byEmp[e.employee_id] = (byEmp[e.employee_id] || 0) + (Number(e.amount) || 0); });
+
+      const balances = state.clients.map(c => {
+        const open = state.expenses.filter(e => String(e.client_id) === String(c.id) && !e.is_settled);
+        const due = (Number(c.office_fees) || 0) + sum(open) - getClientPaidTotal(c);
+        return { c, due };
+      }).filter(x => x.due > 0).sort((a, b) => b.due - a.due);
+      const totalOutstanding = sum(balances, x => x.due);
+
+      const tasksDoneMonth = state.tasks.filter(t => t.stage === "Completed" && inMonth(t.updated_at)).length;
+      const overdueTasks = state.tasks.filter(t => t.stage !== "Completed" && t.due_date && t.due_date < now.toISOString().slice(0, 10));
+
+      const bar = (label, val, max) => `
+        <div class="text-xs">
+          <div class="flex justify-between mb-1"><span class="font-bold text-slate-700">${label}</span><span class="font-mono text-slate-600">${money(val)}</span></div>
+          <div class="h-2 rounded-full bg-slate-100"><div class="h-2 rounded-full bg-indigo-500" style="width:${max ? Math.max(2, (val / max) * 100) : 0}%"></div></div>
+        </div>`;
+      const maxType = Math.max(0, ...Object.values(byType));
+      const maxEmp = Math.max(0, ...Object.values(byEmp));
+      const card = (label, value, cls = "text-slate-900") => `
+        <div class="bg-white rounded-xl border border-slate-200 px-4 py-3">
+          <p class="text-xs text-slate-500">${label}</p>
+          <p class="text-lg font-extrabold ${cls}">${value}</p>
+        </div>`;
+
+      return `
+        <div class="space-y-5">
+          <div class="bg-white rounded-xl border border-slate-200 p-3.5 flex flex-wrap items-center justify-between gap-3 no-print">
+            <div class="flex items-center gap-2">
+              <label class="text-xs font-bold text-slate-600">${isAr ? "الشهر:" : "Month:"}</label>
+              <input id="reportMonthInput" type="month" value="${state.reportMonth}" class="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white" />
+            </div>
+            <div class="flex items-center gap-2">
+              <button type="button" id="exportBalancesCsvBtn" class="px-3 py-1.5 rounded-xl border border-emerald-300 bg-emerald-50 text-emerald-800 text-xs font-bold">${isAr ? "تصدير المديونيات Excel" : "Export balances"}</button>
+              <button type="button" onclick="window.print()" class="px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-slate-800 text-xs font-bold">${t("Print / Save PDF")}</button>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            ${card(isAr ? "المحصّل من العملاء هذا الشهر" : "Collected this month", money(sum(monthPayments)), "text-emerald-700")}
+            ${card(isAr ? "مصروفات هذا الشهر" : "Expenses this month", money(sum(monthExpenses)))}
+            ${card(isAr ? "عهد صُرفت هذا الشهر" : "Custody issued this month", money(sum(monthCustody)))}
+            ${card(isAr ? "إجمالي المديونيات على العملاء" : "Total outstanding (all clients)", money(totalOutstanding), "text-red-700")}
+          </div>
+
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div class="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
+              <h3 class="text-sm font-extrabold text-slate-900">${isAr ? "المصروفات حسب النوع" : "Expenses by type"}</h3>
+              ${Object.keys(byType).length ? Object.entries(byType).sort((a, b) => b[1] - a[1]).map(([k, v]) => bar(expenseTypeLabel(k), v, maxType)).join("") : `<p class="text-xs text-slate-500">${isAr ? "لا توجد مصروفات في هذا الشهر." : "No expenses this month."}</p>`}
+            </div>
+            <div class="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
+              <h3 class="text-sm font-extrabold text-slate-900">${isAr ? "المصروفات حسب الموظف" : "Expenses by employee"}</h3>
+              ${Object.keys(byEmp).length ? Object.entries(byEmp).sort((a, b) => b[1] - a[1]).map(([k, v]) => bar(getUserName(k), v, maxEmp)).join("") : `<p class="text-xs text-slate-500">${isAr ? "لا توجد مصروفات في هذا الشهر." : "No expenses this month."}</p>`}
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            <div class="lg:col-span-2 bg-white rounded-xl border border-slate-200 overflow-hidden">
+              <div class="px-4 py-3 border-b border-slate-100 flex justify-between items-center">
+                <h3 class="text-sm font-extrabold text-slate-900">${isAr ? "أعلى العملاء مديونية" : "Top outstanding clients"}</h3>
+                <span class="text-xs text-slate-500">${isAr ? `${balances.length} عميل عليه مستحقات` : `${balances.length} clients with balance`}</span>
+              </div>
+              <table class="w-full text-sm">
+                <thead><tr class="bg-slate-50 text-xs font-bold text-slate-500"><th class="py-2 px-4 text-start">${isAr ? "العميل" : "Client"}</th><th class="py-2 px-4 text-end">${isAr ? "المستحق" : "Due"}</th></tr></thead>
+                <tbody class="divide-y divide-slate-100">
+                  ${balances.slice(0, 15).map(x => `
+                    <tr><td class="py-2 px-4 text-xs font-bold text-slate-800">${x.c.client_code || ""} - ${x.c.company_name || ""}</td>
+                    <td class="py-2 px-4 text-end text-xs font-mono font-bold text-red-700">${money(x.due)}</td></tr>`).join("") || `<tr><td colspan="2" class="py-4 px-4 text-xs text-slate-500 text-center">${isAr ? "لا توجد مديونيات." : "No outstanding balances."}</td></tr>`}
+                </tbody>
+              </table>
+            </div>
+            <div class="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
+              <h3 class="text-sm font-extrabold text-slate-900">${isAr ? "أداء المهام" : "Task performance"}</h3>
+              <div class="flex justify-between text-xs"><span class="text-slate-600">${isAr ? "مهام اكتملت هذا الشهر" : "Completed this month"}</span><span class="font-extrabold text-emerald-700">${tasksDoneMonth}</span></div>
+              <div class="flex justify-between text-xs"><span class="text-slate-600">${isAr ? "مهام متأخرة عن موعدها" : "Overdue tasks"}</span><span class="font-extrabold text-red-700">${overdueTasks.length}</span></div>
+              ${overdueTasks.slice(0, 6).map(tk => `<div class="text-[11px] text-slate-600 border-t border-slate-100 pt-2">• ${tk.title || ""} — ${getUserName(tk.assigned_to)} <span class="font-mono text-red-600">(${tk.due_date})</span></div>`).join("")}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
     function renderUsers() {
       if (!isFullAccess()) {
         return `<div class="bg-white rounded-xl border border-slate-200 p-10 text-center"><h2 class="text-lg font-bold text-slate-900">Access Denied</h2></div>`;
@@ -3325,6 +3494,7 @@
       else if (state.activeTab === "employee_statement") bodyHtml = renderEmployeeStatement();
       else if (state.activeTab === "statement") bodyHtml = renderStatement();
       else if (state.activeTab === "users") bodyHtml = renderUsers();
+      else if (state.activeTab === "reports") bodyHtml = renderReports();
 
       root.innerHTML = `
         <div class="min-h-screen flex flex-col">
@@ -3356,7 +3526,7 @@
       }
     }
 
-    const VALID_TABS = ["dashboard", "archive", "tasks", "expenses", "employee_statement", "statement", "users"];
+    const VALID_TABS = ["dashboard", "archive", "tasks", "expenses", "employee_statement", "statement", "users", "reports"];
     function tabFromHash() {
       const h = (location.hash || "").replace("#", "");
       return VALID_TABS.includes(h) ? h : null;
@@ -3439,6 +3609,25 @@
           a.download = `eladl-backup-${new Date().toISOString().slice(0, 10)}.json`;
           document.body.appendChild(a); a.click();
           setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+        });
+      }
+
+      const reportMonthInput = document.getElementById("reportMonthInput");
+      if (reportMonthInput) reportMonthInput.addEventListener("change", () => { state.reportMonth = reportMonthInput.value; render(); });
+
+      const exportBalancesCsvBtn = document.getElementById("exportBalancesCsvBtn");
+      if (exportBalancesCsvBtn) {
+        exportBalancesCsvBtn.addEventListener("click", () => {
+          const isAr = state.lang === "ar";
+          const rows = state.clients.map(c => {
+            const open = state.expenses.filter(e => String(e.client_id) === String(c.id) && !e.is_settled)
+              .reduce((s, e) => s + (Number(e.amount) || 0), 0);
+            const fees = Number(c.office_fees) || 0; const paid = getClientPaidTotal(c);
+            return [c.client_code, c.company_name, fees, open, paid, fees + open - paid];
+          });
+          downloadCsv(`client-balances-${new Date().toISOString().slice(0, 10)}.csv`,
+            isAr ? ["الكود", "العميل", "أتعاب المكتب", "مصروفات غير مسواة", "المدفوع", "المستحق"]
+                 : ["Code", "Client", "Office fees", "Unsettled expenses", "Paid", "Due"], rows);
         });
       }
 
