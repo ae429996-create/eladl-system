@@ -40,7 +40,7 @@
     const SUPABASE_URL = "https://dpuqpthmqgzywicjcjnt.supabase.co";
     const SUPABASE_ANON_KEY = "sb_publishable_LAVKWNUk0NwraByyikvSJg_e-7dKpss";
     const SESSION_KEY = "eladl_session_token";
-    const PROFILE_COLUMNS = "id,full_name,username,email,role,can_view_full_statement,can_add_clients,is_active,created_at";
+    const PROFILE_COLUMNS = "id,full_name,username,email,role,can_view_full_statement,can_add_clients,can_edit_expenses,can_edit_clients,is_active,created_at";
     function getSessionToken() {
       return localStorage.getItem(SESSION_KEY) || sessionStorage.getItem(SESSION_KEY) || "";
     }
@@ -576,6 +576,17 @@
       return isFullAccess() || Boolean(state.currentUser.can_add_clients);
     }
 
+    function canEditClients() {
+      if (!state.currentUser) return false;
+      return isFullAccess() || Boolean(state.currentUser.can_edit_clients);
+    }
+
+    function canEditExpense(ex) {
+      if (!state.currentUser || !ex) return false;
+      if (canAuditExpenses()) return true;
+      return Boolean(state.currentUser.can_edit_expenses) && String(ex.employee_id) === String(state.currentUser.id);
+    }
+
     function isAdelUser(u) {
       if (!u) return false;
       return u.role === "Full Access";
@@ -968,8 +979,12 @@
         p_password: password.trim()
       });
       if (error) return showNotice(userRpcErrorMessage(error), "error");
-      if (data && state.newUser.can_add_clients) {
-        await db.rpc("admin_set_user_permissions", { p_id: data, p_can_add_clients: true });
+      const nu = state.newUser;
+      if (data && (nu.can_add_clients || nu.can_edit_clients || nu.can_edit_expenses)) {
+        await db.rpc("admin_set_user_permissions", {
+          p_id: data, p_can_add_clients: Boolean(nu.can_add_clients),
+          p_can_edit_expenses: Boolean(nu.can_edit_expenses), p_can_edit_clients: Boolean(nu.can_edit_clients)
+        });
       }
       state.newUser = {
         full_name: "",
@@ -996,7 +1011,9 @@
         is_active: u.is_active !== false,
         role: u.role || "Staff",
         can_view_full_statement: Boolean(u.can_view_full_statement),
-        can_add_clients: Boolean(u.can_add_clients)
+        can_add_clients: Boolean(u.can_add_clients),
+        can_edit_clients: Boolean(u.can_edit_clients),
+        can_edit_expenses: Boolean(u.can_edit_expenses)
       };
       render();
     }
@@ -1027,7 +1044,10 @@
       });
 
       if (error) return showNotice(userRpcErrorMessage(error), "error");
-      const permRes = await db.rpc("admin_set_user_permissions", { p_id: state.editingUserId, p_can_add_clients: Boolean(f.can_add_clients) });
+      const permRes = await db.rpc("admin_set_user_permissions", {
+        p_id: state.editingUserId, p_can_add_clients: Boolean(f.can_add_clients),
+        p_can_edit_expenses: Boolean(f.can_edit_expenses), p_can_edit_clients: Boolean(f.can_edit_clients)
+      });
       if (permRes.error) return showNotice(userRpcErrorMessage(permRes.error), "error");
       if (state.currentUser && String(state.currentUser.id) === String(state.editingUserId)) {
         state.currentUser = { ...state.currentUser, full_name: f.full_name.trim(), username: cleanUsername, role: f.role, can_view_full_statement: stmtAllowed };
@@ -1115,7 +1135,7 @@
 
     async function handleSaveEditClient(e) {
       e.preventDefault();
-      if (!isFullAccess() || !state.editingClientId) return;
+      if (!canEditClients() || !state.editingClientId) return;
       const f = state.editClientForm;
       if (!f.client_code.trim() || !f.company_name.trim()) {
         return showNotice("Client code and company name are required.", "error");
@@ -1464,9 +1484,9 @@
     }
 
     async function handleEditExpenseReview(expenseId) {
-      if (!canAuditExpenses()) return showNotice("Only Reviewer or Full Access can audit/edit expenses.", "error");
       const exp = state.expenses.find(x => String(x.id) === String(expenseId));
       if (!exp) return;
+      if (!canEditExpense(exp)) return showNotice(state.lang === "ar" ? "ليس لديك صلاحية تعديل هذا المصروف." : "You can't edit this expense.", "error");
 
       const nextAmount = prompt("Review / Update Amount (EGP):", String(exp.amount ?? ""));
       if (nextAmount === null) return;
@@ -1485,6 +1505,18 @@
 
       if (error) return showNotice(error.message, "error");
       showNotice("Expense reviewed & updated.");
+      await loadAllData();
+    }
+
+    async function handleDeleteExpense(expenseId) {
+      const isAr = state.lang === "ar";
+      const exp = state.expenses.find(x => String(x.id) === String(expenseId));
+      if (!exp) return;
+      if (!canEditExpense(exp)) return showNotice(isAr ? "ليس لديك صلاحية حذف هذا المصروف." : "You can't delete this expense.", "error");
+      if (!confirm(isAr ? `حذف مصروف ${Number(exp.amount || 0).toLocaleString()} ج.م بتاريخ ${exp.expense_date}؟` : `Delete this expense of ${exp.amount}?`)) return;
+      const { error } = await db.from("client_expenses").delete().eq("id", expenseId);
+      if (error) return showNotice(error.message, "error");
+      showNotice(isAr ? "تم حذف المصروف." : "Expense deleted.");
       await loadAllData();
     }
 
@@ -1926,6 +1958,14 @@
               <input name="can_add_clients" type="checkbox" class="rounded border-slate-300" />
               ${isAr ? "السماح بإضافة عملاء جدد في الأرشيف" : "Allow adding new clients to the archive"}
             </label>
+            <label class="sm:col-span-2 flex items-center gap-2 text-xs text-slate-700">
+              <input name="can_edit_clients" type="checkbox" class="rounded border-slate-300" />
+              ${isAr ? "السماح بتعديل بيانات العملاء (بدون حذف)" : "Allow editing clients (no delete)"}
+            </label>
+            <label class="sm:col-span-2 flex items-center gap-2 text-xs text-slate-700">
+              <input name="can_edit_expenses" type="checkbox" class="rounded border-slate-300" />
+              ${isAr ? "السماح بتعديل وحذف مصروفاته" : "Allow editing/deleting own expenses"}
+            </label>
             <div class="sm:col-span-2 flex justify-end gap-2 pt-2">
               <button type="button" class="close-modal-btn px-4 py-2 rounded-xl border border-slate-300 text-xs font-bold">${isAr ? "إلغاء" : "Cancel"}</button>
               <button type="submit" class="px-5 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold">${isAr ? "إنشاء مستخدم" : "Create User"}</button>
@@ -2198,10 +2238,12 @@
                           ${isAr ? "كشف الحساب" : "Statement"}
                         </button>
                       ` : ""}
-                      ${full ? `
+                      ${canEditClients() ? `
                         <button type="button" data-client-id="${activeClient.id}" class="edit-client-btn text-xs font-bold px-3 py-1.5 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50">
                           ${isAr ? "تعديل" : "Edit"}
                         </button>
+                      ` : ""}
+                      ${full ? `
                         <button type="button" data-client-id="${activeClient.id}" class="delete-client-btn text-xs font-bold px-3 py-1.5 rounded-lg border border-red-200 text-red-700 hover:bg-red-50">
                           ${isAr ? "حذف" : "Delete"}
                         </button>
@@ -2526,6 +2568,7 @@
         ? clientFilteredExpenses.filter(ex => matchesEmployeeQuery(ex.employee_id, state.expenseEmployeeSearch))
         : clientFilteredExpenses;
       state.lastVisibleExpenses = visibleExpenses;
+      const showEditCol = auditor || Boolean(state.currentUser?.can_edit_expenses);
 
       const totalPeriodAmount = visibleExpenses.reduce((s, x) => s + (Number(x.amount) || 0), 0);
       const openPeriodAmount = visibleExpenses.filter(x => !x.is_settled).reduce((s, x) => s + (Number(x.amount) || 0), 0);
@@ -2616,7 +2659,7 @@
                     <th class="py-2.5 px-3.5">${isAr ? "الموظف" : "Employee"}</th>
                     <th class="py-2.5 px-3.5">${isAr ? "البيان" : "Details"}</th>
                     <th class="py-2.5 px-3.5 text-end">${isAr ? "المبلغ" : "Amount"}</th>
-                    ${auditor ? `<th class="py-2.5 px-3.5 text-end no-print">${isAr ? "تعديل" : "Edit"}</th>` : ""}
+                    ${showEditCol ? `<th class="py-2.5 px-3.5 text-end no-print">${isAr ? "تعديل" : "Edit"}</th>` : ""}
                   </tr>
                 </thead>
                 <tbody class="divide-y divide-slate-100">
@@ -2634,7 +2677,8 @@
                           ${rUrl ? `<button type="button" data-receipt-url="${encodeURIComponent(rUrl)}" class="open-receipt-btn ms-2 font-bold text-indigo-700 underline">${isAr ? "إيصال" : "Receipt"}</button>` : ""}
                         </td>
                         <td class="py-2.5 px-3.5 text-end font-extrabold text-slate-900 whitespace-nowrap">${Number(ex.amount || 0).toLocaleString()} ${unit}</td>
-                        ${auditor ? `<td class="py-2.5 px-3.5 text-end no-print"><button type="button" data-expense-id="${ex.id}" class="review-expense-btn text-xs font-bold px-2 py-1 rounded border border-slate-300">${isAr ? "تعديل" : "Edit"}</button></td>` : ""}
+                        ${showEditCol ? `<td class="py-2.5 px-3.5 text-end no-print whitespace-nowrap">${canEditExpense(ex) ? `<button type="button" data-expense-id="${ex.id}" class="review-expense-btn text-xs font-bold px-2 py-1 rounded border border-slate-300">${isAr ? "تعديل" : "Edit"}</button>
+                          <button type="button" data-expense-id="${ex.id}" class="delete-expense-btn text-xs font-bold px-2 py-1 rounded border border-red-200 text-red-700">${isAr ? "حذف" : "Delete"}</button>` : ""}</td>` : ""}
                       </tr>
                     `;
                   }).join("")}
@@ -3821,6 +3865,14 @@
                 ${isAr ? "السماح بإضافة عملاء جدد في الأرشيف" : "Allow adding new clients to the archive"}
               </label>
               <label class="sm:col-span-4 flex items-center gap-2 text-xs text-slate-700">
+                <input name="can_edit_clients" type="checkbox" ${state.editUserForm.can_edit_clients ? "checked" : ""} class="rounded border-slate-300" />
+                ${isAr ? "السماح بتعديل بيانات العملاء (بدون حذف)" : "Allow editing clients (no delete)"}
+              </label>
+              <label class="sm:col-span-4 flex items-center gap-2 text-xs text-slate-700">
+                <input name="can_edit_expenses" type="checkbox" ${state.editUserForm.can_edit_expenses ? "checked" : ""} class="rounded border-slate-300" />
+                ${isAr ? "السماح بتعديل وحذف مصروفاته" : "Allow editing/deleting own expenses"}
+              </label>
+              <label class="sm:col-span-4 flex items-center gap-2 text-xs text-slate-700">
                 <input name="is_active" type="checkbox" ${state.editUserForm.is_active !== false ? "checked" : ""} class="rounded border-slate-300" />
                 ${isAr ? "الحساب نشط (إلغاء التحديد يوقف دخول المستخدم فورًا)" : "Account active (unchecking blocks sign-in immediately)"}
               </label>
@@ -3851,7 +3903,11 @@
                         <td class="py-3 px-3.5 font-bold text-slate-900">${u.full_name}</td>
                         <td class="py-3 px-3.5 text-xs font-mono text-slate-700">${u.username || "—"}</td>
                         <td class="py-3 px-3.5 text-xs font-bold ${u.is_active !== false ? "text-emerald-700" : "text-red-600"}">${u.is_active !== false ? (isAr ? "نشط" : "Active") : (isAr ? "موقوف" : "Disabled")}</td>
-                        <td class="py-3 px-3.5"><span class="text-xs font-bold px-2.5 py-0.5 rounded-full ${isAdel ? "bg-indigo-50 text-indigo-700" : "bg-slate-100 text-slate-700"}">${u.role}</span>${!isAdel && u.can_add_clients ? ` <span class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700">${isAr ? "يضيف عملاء" : "Adds clients"}</span>` : ""}</td>
+                        <td class="py-3 px-3.5"><span class="text-xs font-bold px-2.5 py-0.5 rounded-full ${isAdel ? "bg-indigo-50 text-indigo-700" : "bg-slate-100 text-slate-700"}">${u.role}</span>${!isAdel ? [
+                          u.can_add_clients ? (isAr ? "يضيف عملاء" : "Adds clients") : "",
+                          u.can_edit_clients ? (isAr ? "يعدل عملاء" : "Edits clients") : "",
+                          u.can_edit_expenses ? (isAr ? "يعدل مصروفاته" : "Edits own expenses") : ""
+                        ].filter(Boolean).map(l => ` <span class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700">${l}</span>`).join("") : ""}</td>
                         <td class="py-3 px-3.5 text-end">
                           <div class="inline-flex items-center gap-1.5">
                             <button type="button" data-user-id="${u.id}" class="edit-user-btn text-xs font-bold px-2.5 py-1 rounded border border-slate-300">${isAr ? "تعديل" : "Edit"}</button>
@@ -4427,6 +4483,10 @@
         });
       }
 
+      document.querySelectorAll(".delete-expense-btn").forEach(btn => {
+        btn.addEventListener("click", () => handleDeleteExpense(btn.dataset.expenseId));
+      });
+
       document.querySelectorAll(".review-expense-btn").forEach(btn => {
         btn.addEventListener("click", () => handleEditExpenseReview(btn.dataset.expenseId));
       });
@@ -4621,7 +4681,9 @@
             email: fd.get("email"),
             role: fd.get("role"),
             can_view_full_statement: fd.get("can_view_full_statement") === "on",
-            can_add_clients: fd.get("can_add_clients") === "on"
+            can_add_clients: fd.get("can_add_clients") === "on",
+            can_edit_clients: fd.get("can_edit_clients") === "on",
+            can_edit_expenses: fd.get("can_edit_expenses") === "on"
           };
           handleAddUser(e);
         });
@@ -4651,6 +4713,8 @@
             role: fd.get("role"),
             can_view_full_statement: fd.get("can_view_full_statement") === "on",
             can_add_clients: fd.get("can_add_clients") === "on",
+            can_edit_clients: fd.get("can_edit_clients") === "on",
+            can_edit_expenses: fd.get("can_edit_expenses") === "on",
             is_active: fd.get("is_active") === "on"
           };
           handleSaveEditUser(e);
