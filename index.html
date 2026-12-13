@@ -39,7 +39,50 @@
   <script>
     const SUPABASE_URL = "https://dpuqpthmqgzywicjcjnt.supabase.co";
     const SUPABASE_ANON_KEY = "sb_publishable_LAVKWNUk0NwraByyikvSJg_e-7dKpss";
-    const db = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+    const SESSION_KEY = "eladl_session_token";
+    const PROFILE_COLUMNS = "id,full_name,username,email,role,can_view_full_statement,is_active,created_at";
+    function getSessionToken() {
+      return localStorage.getItem(SESSION_KEY) || sessionStorage.getItem(SESSION_KEY) || "";
+    }
+    function makeDb(token) {
+      return window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+        auth: { persistSession: false },
+        global: { headers: token ? { "x-session-token": token } : {} }
+      });
+    }
+    let db = makeDb(getSessionToken());
+
+    // Supabase returns at most 1000 rows per request; fetch in pages so nothing is cut off.
+    async function fetchAllRows(table, orderCol, columns = "*") {
+      const pageSize = 1000;
+      let from = 0;
+      let rows = [];
+      while (true) {
+        const { data, error } = await db.from(table).select(columns)
+          .order(orderCol, { ascending: false })
+          .range(from, from + pageSize - 1);
+        if (error) return { data: rows, error };
+        rows = rows.concat(data || []);
+        if (!data || data.length < pageSize) break;
+        from += pageSize;
+      }
+      return { data: rows, error: null };
+    }
+
+    function escapeCsv(v) {
+      const str = v === null || v === undefined ? "" : String(v);
+      return /[",\n\r]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
+    }
+    function downloadCsv(filename, headers, rows) {
+      const lines = [headers.map(escapeCsv).join(",")].concat(rows.map(r => r.map(escapeCsv).join(",")));
+      const blob = new Blob(["\ufeff" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+    }
 
     const TASK_STAGES = [
       "Not Started",
@@ -500,7 +543,7 @@
 
     function isFullAccess() {
       if (!state.currentUser) return false;
-      return state.currentUser.role === "Full Access" || state.currentUser.full_name.toLowerCase().includes("adel");
+      return state.currentUser.role === "Full Access";
     }
 
     function isReviewer() {
@@ -523,7 +566,7 @@
 
     function isAdelUser(u) {
       if (!u) return false;
-      return u.role === "Full Access" || (u.full_name || "").toLowerCase().includes("adel");
+      return u.role === "Full Access";
     }
 
     function isWithinDateRange(dateStr, fromStr, toStr) {
@@ -557,37 +600,26 @@
       );
     }
 
-    async function seedDefaultAdelIfEmpty() {
-      const { data, error } = await db.from("profiles").select("*");
+    async function loadUsers() {
+      const { data, error } = await db.from("profiles").select(PROFILE_COLUMNS).order("created_at", { ascending: true });
       if (error) {
         console.error(error);
         return;
       }
-      if (!data || data.length === 0) {
-        const defaultUsers = [
-          {
-            full_name: "Adel Diab",
-            username: "adel.diab",
-            password: "123",
-            email: "adel.diab@eladl-office.com",
-            role: "Full Access",
-            can_view_full_statement: true,
-            is_active: true
-          }
-        ];
-        const { data: inserted } = await db.from("profiles").insert(defaultUsers).select();
-        state.users = inserted || [];
-      } else {
-        state.users = data;
-      }
+      state.users = data || [];
+    }
 
-      const savedUserId = sessionStorage.getItem("eladl_active_user_id");
-      if (savedUserId) {
-        const found = state.users.find(u => String(u.id) === String(savedUserId) && u.is_active !== false);
-        if (found) {
-          state.currentUser = found;
-        }
+    async function restoreSession() {
+      if (!getSessionToken()) return false;
+      const { data, error } = await db.rpc("app_whoami");
+      if (error || !data) {
+        localStorage.removeItem(SESSION_KEY);
+        sessionStorage.removeItem(SESSION_KEY);
+        db = makeDb("");
+        return false;
       }
+      state.currentUser = data;
+      return true;
     }
 
     async function loadAllData() {
@@ -595,15 +627,18 @@
       state.loading = true;
       render();
       try {
-        await seedDefaultAdelIfEmpty();
+        if (!state.currentUser) return;
+        await loadUsers();
+        const me = state.users.find(u => String(u.id) === String(state.currentUser.id));
+        if (me) state.currentUser = me;
         const [clientsRes, docsRes, tasksRes, expRes, stmtRes, custodyRes, payRes] = await Promise.all([
-          db.from("clients").select("*").order("created_at", { ascending: false }),
-          db.from("client_documents").select("*").order("uploaded_at", { ascending: false }),
-          db.from("tasks").select("*").order("created_at", { ascending: false }),
-          db.from("client_expenses").select("*").order("expense_date", { ascending: false }),
-          db.from("client_statement_items").select("*").order("item_date", { ascending: false }),
-          db.from("employee_custody").select("*").order("custody_date", { ascending: false }),
-          db.from("client_payments").select("*").order("payment_date", { ascending: false })
+          fetchAllRows("clients", "created_at"),
+          fetchAllRows("client_documents", "uploaded_at"),
+          fetchAllRows("tasks", "created_at"),
+          fetchAllRows("client_expenses", "expense_date"),
+          fetchAllRows("client_statement_items", "item_date"),
+          fetchAllRows("employee_custody", "custody_date"),
+          fetchAllRows("client_payments", "payment_date")
         ]);
 
         state.clients = clientsRes.data || [];
@@ -660,48 +695,100 @@
       }
     }
 
-    function handleLoginSubmit(e) {
+    async function handleLoginSubmit(e) {
       e.preventDefault();
+      const isAr = state.lang === "ar";
       const inputUser = (state.loginForm.username || "").trim().toLowerCase();
       const inputPass = (state.loginForm.password || "").trim();
 
       if (!inputUser || !inputPass) {
-        state.loginError = state.lang === "ar" ? "برجاء إدخال اسم المستخدم وكلمة المرور." : "Please enter both username and password.";
+        state.loginError = isAr ? "برجاء إدخال اسم المستخدم وكلمة المرور." : "Please enter both username and password.";
         render();
         return;
       }
 
-      const matched = state.users.find(u => {
-        const uName = (u.username || "").trim().toLowerCase();
-        const uEmail = (u.email || "").trim().toLowerCase();
-        const uPass = (u.password || "").trim();
-        return (uName === inputUser || uEmail === inputUser) && uPass === inputPass && u.is_active !== false;
-      });
-
-      if (!matched) {
-        state.loginError = state.lang === "ar" ? "اسم المستخدم أو كلمة المرور غير صحيحة." : "Invalid username or password.";
-        render();
-        return;
-      }
-
-      state.currentUser = matched;
+      state.loginBusy = true;
       state.loginError = "";
-      state.loginForm = { username: "", password: "" };
-      state.activeTab = "dashboard";
-      state.newExpense.employee_id = matched.id;
-      sessionStorage.setItem("eladl_active_user_id", String(matched.id));
       render();
+      const { data, error } = await db.rpc("app_login", {
+        p_username: inputUser,
+        p_password: inputPass,
+        p_remember: Boolean(state.loginForm.remember)
+      });
+      state.loginBusy = false;
+
+      if (error || !data || data.error) {
+        const code = data?.error;
+        state.loginError = code === "too_many_attempts"
+          ? (isAr ? "محاولات كثيرة خاطئة. حاول مرة أخرى بعد 15 دقيقة." : "Too many failed attempts. Try again in 15 minutes.")
+          : error
+            ? (isAr ? "تعذر الاتصال بالخادم. حاول مرة أخرى." : "Could not reach the server. Please try again.")
+            : (isAr ? "اسم المستخدم أو كلمة المرور غير صحيحة." : "Invalid username or password.");
+        render();
+        return;
+      }
+
+      (state.loginForm.remember ? localStorage : sessionStorage).setItem(SESSION_KEY, data.token);
+      db = makeDb(data.token);
+      state.currentUser = data.user;
+      state.loginError = "";
+      state.loginForm = { username: "", password: "", remember: false };
+      state.activeTab = "dashboard";
+      state.newExpense.employee_id = data.user.id;
+      await loadAllData();
     }
 
-    function handleLogout() {
+    async function handleLogout() {
+      try { await db.rpc("app_logout"); } catch (_) {}
+      localStorage.removeItem(SESSION_KEY);
+      sessionStorage.removeItem(SESSION_KEY);
+      db = makeDb("");
       state.currentUser = null;
+      state.users = [];
+      state.clients = [];
+      state.documents = [];
+      state.tasks = [];
+      state.expenses = [];
+      state.custodyEntries = [];
+      state.statementItems = [];
+      state.paymentEntries = [];
       state.activeTab = "dashboard";
       state.loginError = "";
       state.modal = null;
       state.sidebarVisible = false;
       state.sidebarPinned = false;
-      sessionStorage.removeItem("eladl_active_user_id");
       render();
+    }
+
+    async function handleChangeMyPassword(e) {
+      e.preventDefault();
+      const isAr = state.lang === "ar";
+      const fd = new FormData(e.target);
+      const oldPw = (fd.get("old_password") || "").trim();
+      const newPw = (fd.get("new_password") || "").trim();
+      const confirmPw = (fd.get("confirm_password") || "").trim();
+      if (newPw.length < 8) return showNotice(isAr ? "كلمة المرور الجديدة يجب ألا تقل عن 8 أحرف." : "New password must be at least 8 characters.", "error");
+      if (newPw !== confirmPw) return showNotice(isAr ? "تأكيد كلمة المرور غير مطابق." : "Passwords do not match.", "error");
+      const { error } = await db.rpc("app_change_my_password", { p_old: oldPw, p_new: newPw });
+      if (error) {
+        const msg = (error.message || "").includes("wrong_old_password")
+          ? (isAr ? "كلمة المرور الحالية غير صحيحة." : "Current password is incorrect.")
+          : error.message;
+        return showNotice(msg, "error");
+      }
+      state.modal = null;
+      showNotice(isAr ? "تم تغيير كلمة المرور بنجاح." : "Password changed.");
+    }
+
+    function userRpcErrorMessage(error) {
+      const isAr = state.lang === "ar";
+      const m = error?.message || "";
+      if (m.includes("username_taken")) return isAr ? "اسم المستخدم مستخدم بالفعل." : "Username is already taken.";
+      if (m.includes("password_too_short")) return isAr ? "كلمة المرور يجب ألا تقل عن 8 أحرف." : "Password must be at least 8 characters.";
+      if (m.includes("password_required")) return isAr ? "كلمة المرور مطلوبة للمستخدم الجديد." : "Password is required for a new user.";
+      if (m.includes("not_allowed")) return isAr ? "هذه العملية لصاحب صلاحية Full Access فقط." : "Only Full Access users can do this.";
+      if (m.includes("cannot_delete_self")) return isAr ? "لا يمكنك حذف حسابك." : "You cannot delete your own account.";
+      return m;
     }
 
     function getUserName(id) {
@@ -852,16 +939,17 @@
 
       const stmtAllowed = role === "Full Access" || role === "Reviewer" ? true : Boolean(can_view_full_statement);
 
-      const { error } = await db.from("profiles").insert([{
-        full_name: full_name.trim(),
-        username: cleanUsername,
-        password: password.trim(),
-        email: (email || "").trim() || `${cleanUsername}@eladl-office.com`,
-        role,
-        can_view_full_statement: stmtAllowed,
-        is_active: true
-      }]);
-      if (error) return showNotice(error.message, "error");
+      const { error } = await db.rpc("admin_save_user", {
+        p_id: null,
+        p_full_name: full_name.trim(),
+        p_username: cleanUsername,
+        p_email: (email || "").trim(),
+        p_role: role,
+        p_can_view_full_statement: stmtAllowed,
+        p_is_active: true,
+        p_password: password.trim()
+      });
+      if (error) return showNotice(userRpcErrorMessage(error), "error");
       state.newUser = {
         full_name: "",
         username: "",
@@ -882,8 +970,9 @@
       state.editUserForm = {
         full_name: u.full_name || "",
         username: u.username || "",
-        password: u.password || "",
+        password: "",
         email: u.email || "",
+        is_active: u.is_active !== false,
         role: u.role || "Staff",
         can_view_full_statement: Boolean(u.can_view_full_statement)
       };
@@ -894,8 +983,8 @@
       e.preventDefault();
       if (!isFullAccess() || !state.editingUserId) return;
       const f = state.editUserForm;
-      if (!f.full_name.trim() || !f.username.trim() || !f.password.trim()) {
-        return showNotice("Full name, username, and password are required.", "error");
+      if (!f.full_name.trim() || !f.username.trim()) {
+        return showNotice("Full name and username are required.", "error");
       }
       const cleanUsername = f.username.trim().toLowerCase();
       const duplicate = state.users.some(u => String(u.id) !== String(state.editingUserId) && (u.username || "").trim().toLowerCase() === cleanUsername);
@@ -904,16 +993,18 @@
       }
 
       const stmtAllowed = f.role === "Full Access" || f.role === "Reviewer" ? true : Boolean(f.can_view_full_statement);
-      const { error } = await db.from("profiles").update({
-        full_name: f.full_name.trim(),
-        username: cleanUsername,
-        password: f.password.trim(),
-        email: (f.email || "").trim(),
-        role: f.role,
-        can_view_full_statement: stmtAllowed
-      }).eq("id", state.editingUserId);
+      const { error } = await db.rpc("admin_save_user", {
+        p_id: state.editingUserId,
+        p_full_name: f.full_name.trim(),
+        p_username: cleanUsername,
+        p_email: (f.email || "").trim(),
+        p_role: f.role,
+        p_can_view_full_statement: stmtAllowed,
+        p_is_active: f.is_active !== false,
+        p_password: (f.password || "").trim() || null
+      });
 
-      if (error) return showNotice(error.message, "error");
+      if (error) return showNotice(userRpcErrorMessage(error), "error");
       if (state.currentUser && String(state.currentUser.id) === String(state.editingUserId)) {
         state.currentUser = { ...state.currentUser, full_name: f.full_name.trim(), username: cleanUsername, role: f.role, can_view_full_statement: stmtAllowed };
       }
@@ -932,8 +1023,8 @@
       const ok = confirm(`Delete user "${u.full_name}" (${u.username})?`);
       if (!ok) return;
 
-      const { error } = await db.from("profiles").delete().eq("id", userId);
-      if (error) return showNotice(error.message, "error");
+      const { error } = await db.rpc("admin_delete_user", { p_id: userId });
+      if (error) return showNotice(userRpcErrorMessage(error), "error");
       if (String(state.selectedEmployeeStatementId) === String(userId)) {
         state.selectedEmployeeStatementId = "";
       }
@@ -1445,7 +1536,7 @@
                 <input
                   name="password"
                   type="password"
-                  value="${state.loginForm.password}"
+                  value=""
                   placeholder="${isAr ? "أدخل كلمة المرور" : "Enter password"}"
                   class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-slate-900"
                   required
@@ -1453,9 +1544,15 @@
               </div>
             </div>
 
-            <button type="submit" class="w-full py-2.5 rounded-xl bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 transition">
-              ${t("Sign In")}
+            <label class="flex items-center gap-2 text-xs text-slate-700">
+              <input name="remember" type="checkbox" class="rounded border-slate-300" />
+              ${isAr ? "تذكرني على هذا الجهاز (30 يوم)" : "Remember me on this device (30 days)"}
+            </label>
+
+            <button type="submit" ${state.loginBusy ? "disabled" : ""} class="w-full py-2.5 rounded-xl bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 transition disabled:opacity-60">
+              ${state.loginBusy ? (isAr ? "جاري الدخول..." : "Signing in...") : t("Sign In")}
             </button>
+            <p class="text-[11px] text-slate-500 text-center">${isAr ? "نسيت كلمة المرور؟ تواصل مع مدير النظام لتعيين كلمة جديدة." : "Forgot your password? Ask the system admin to set a new one."}</p>
           </form>
         </div>
       `;
@@ -1572,6 +1669,9 @@
             <div class="flex items-center gap-2 flex-wrap">
               <button type="button" class="toggle-lang-btn text-xs font-bold px-3 py-1.5 rounded-lg border border-slate-300 bg-slate-50 text-slate-800 hover:bg-slate-100">
                 ${isAr ? "English" : "عربي"}
+              </button>
+              <button type="button" data-open-modal="change_password" class="open-modal-btn text-xs font-bold px-3 py-1.5 rounded-lg border border-slate-300 bg-slate-50 text-slate-800 hover:bg-slate-100">
+                ${isAr ? "🔑 كلمة المرور" : "🔑 Password"}
               </button>
               <button id="logoutBtn" type="button" class="text-xs font-bold px-3 py-1.5 rounded-lg border border-red-200 text-red-700 hover:bg-red-50 transition">
                 ${t("Logout")}
@@ -1795,6 +1895,30 @@
         `;
       }
 
+      if (state.modal === "change_password") {
+        modalTitle = isAr ? "تغيير كلمة المرور" : "Change Password";
+        modalBody = `
+          <form id="changePasswordForm" class="grid grid-cols-1 gap-3.5">
+            <div>
+              <label class="block text-xs font-bold text-slate-600 mb-1">${isAr ? "كلمة المرور الحالية" : "Current password"}</label>
+              <input name="old_password" type="password" autocomplete="current-password" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" required />
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-600 mb-1">${isAr ? "كلمة المرور الجديدة (8 أحرف على الأقل)" : "New password (min 8 characters)"}</label>
+              <input name="new_password" type="password" autocomplete="new-password" minlength="8" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" required />
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-600 mb-1">${isAr ? "تأكيد كلمة المرور الجديدة" : "Confirm new password"}</label>
+              <input name="confirm_password" type="password" autocomplete="new-password" minlength="8" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" required />
+            </div>
+            <div class="flex justify-end gap-2 pt-2">
+              <button type="button" class="close-modal-btn px-4 py-2 rounded-xl border border-slate-300 text-xs font-bold">${isAr ? "إلغاء" : "Cancel"}</button>
+              <button type="submit" class="px-5 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold">${isAr ? "حفظ" : "Save"}</button>
+            </div>
+          </form>
+        `;
+      }
+
       return `
         <div class="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 no-print">
           <div class="bg-white rounded-2xl border border-slate-200 w-full max-w-xl p-6 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto">
@@ -1844,6 +1968,12 @@
                 </button>
               ` : ""}
               ${canStmt ? `
+                <button type="button" id="exportClientsCsvBtn" class="px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-slate-800 text-xs font-bold hover:bg-slate-50 transition">
+                  ${state.lang === "ar" ? "تصدير العملاء Excel" : "Export Clients"}
+                </button>
+                ${isFullAccess() ? `<button type="button" id="backupAllBtn" class="px-3.5 py-2 rounded-xl border border-indigo-300 bg-indigo-50 text-indigo-800 text-xs font-bold hover:bg-indigo-100 transition">
+                  ${state.lang === "ar" ? "💾 نسخة احتياطية" : "💾 Backup"}
+                </button>` : ""}
                 <button type="button" data-tab="statement" class="nav-btn px-3.5 py-2 rounded-xl border border-emerald-300 bg-emerald-50 text-emerald-800 text-xs font-bold hover:bg-emerald-100 transition">
                   ${isAr ? "كشوف حساب العملاء" : "Client Statements"}
                 </button>
@@ -2347,6 +2477,7 @@
       const visibleExpenses = auditor && state.expenseEmployeeSearch.trim()
         ? clientFilteredExpenses.filter(ex => matchesEmployeeQuery(ex.employee_id, state.expenseEmployeeSearch))
         : clientFilteredExpenses;
+      state.lastVisibleExpenses = visibleExpenses;
 
       const totalPeriodAmount = visibleExpenses.reduce((s, x) => s + (Number(x.amount) || 0), 0);
       const openPeriodAmount = visibleExpenses.filter(x => !x.is_settled).reduce((s, x) => s + (Number(x.amount) || 0), 0);
@@ -2419,6 +2550,7 @@
               ` : ""}
             </div>
             <div class="flex items-center gap-2">
+              <button type="button" id="exportExpensesCsvBtn" class="px-3 py-1.5 rounded-xl border border-emerald-300 bg-emerald-50 text-emerald-800 text-xs font-bold">${isAr ? "تصدير Excel" : "Export Excel"}</button>
               <button type="button" onclick="window.print()" class="px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-slate-800 text-xs font-bold">${t("Print / Save PDF")}</button>
               <button type="button" data-open-modal="expense" class="open-modal-btn px-3.5 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800">
                 ${isAr ? "+ مصروف" : "+ Expense"}
@@ -3109,8 +3241,8 @@
                 <input name="username" type="text" value="${state.editUserForm.username}" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" required />
               </div>
               <div>
-                <label class="block text-xs font-bold text-slate-600 mb-1">${t("Password")} *</label>
-                <input name="password" type="text" value="${state.editUserForm.password}" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" required />
+                <label class="block text-xs font-bold text-slate-600 mb-1">${isAr ? "كلمة مرور جديدة (اتركها فارغة لعدم التغيير)" : "New password (leave empty to keep)"}</label>
+                <input name="password" type="password" autocomplete="new-password" minlength="8" value="" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
               </div>
               <div>
                 <label class="block text-xs font-bold text-slate-600 mb-1">${isAr ? "الدور" : "Role"}</label>
@@ -3123,6 +3255,10 @@
               <label class="sm:col-span-4 flex items-center gap-2 text-xs text-slate-700">
                 <input name="can_view_full_statement" type="checkbox" ${state.editUserForm.can_view_full_statement ? "checked" : ""} class="rounded border-slate-300" />
                 ${isAr ? "السماح بعرض كشف حساب العميل" : "Allow viewing full client statements"}
+              </label>
+              <label class="sm:col-span-4 flex items-center gap-2 text-xs text-slate-700">
+                <input name="is_active" type="checkbox" ${state.editUserForm.is_active !== false ? "checked" : ""} class="rounded border-slate-300" />
+                ${isAr ? "الحساب نشط (إلغاء التحديد يوقف دخول المستخدم فورًا)" : "Account active (unchecking blocks sign-in immediately)"}
               </label>
               <div class="sm:col-span-4 flex items-center gap-2">
                 <button type="submit" class="px-5 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold">${isAr ? "حفظ" : "Save"}</button>
@@ -3138,7 +3274,7 @@
                   <tr class="bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-500">
                     <th class="py-2.5 px-3.5">${isAr ? "الاسم" : "Name"}</th>
                     <th class="py-2.5 px-3.5">${t("Username")}</th>
-                    <th class="py-2.5 px-3.5">${t("Password")}</th>
+                    <th class="py-2.5 px-3.5">${isAr ? "الحالة" : "Status"}</th>
                     <th class="py-2.5 px-3.5">${isAr ? "الدور" : "Role"}</th>
                     <th class="py-2.5 px-3.5 text-end">${isAr ? "إجراء" : "Action"}</th>
                   </tr>
@@ -3150,7 +3286,7 @@
                       <tr>
                         <td class="py-3 px-3.5 font-bold text-slate-900">${u.full_name}</td>
                         <td class="py-3 px-3.5 text-xs font-mono text-slate-700">${u.username || "—"}</td>
-                        <td class="py-3 px-3.5 text-xs font-mono text-slate-600">${u.password || "—"}</td>
+                        <td class="py-3 px-3.5 text-xs font-bold ${u.is_active !== false ? "text-emerald-700" : "text-red-600"}">${u.is_active !== false ? (isAr ? "نشط" : "Active") : (isAr ? "موقوف" : "Disabled")}</td>
                         <td class="py-3 px-3.5"><span class="text-xs font-bold px-2.5 py-0.5 rounded-full ${isAdel ? "bg-indigo-50 text-indigo-700" : "bg-slate-100 text-slate-700"}">${u.role}</span></td>
                         <td class="py-3 px-3.5 text-end">
                           <div class="inline-flex items-center gap-1.5">
@@ -3173,8 +3309,10 @@
       applyDocumentLanguage();
       const root = document.getElementById("app");
 
-      if (!state.loading && !state.currentUser) {
-        root.innerHTML = renderLoginScreen();
+      if (!state.currentUser) {
+        root.innerHTML = state.loading
+          ? `<div class="min-h-screen flex items-center justify-center text-sm text-slate-500">${t("Loading data from Supabase...")}</div>`
+          : renderLoginScreen();
         bindEvents();
         return;
       }
@@ -3213,7 +3351,23 @@
       `;
 
       bindEvents();
+      if (state.currentUser && location.hash !== "#" + state.activeTab) {
+        history.replaceState(null, "", "#" + state.activeTab);
+      }
     }
+
+    const VALID_TABS = ["dashboard", "archive", "tasks", "expenses", "employee_statement", "statement", "users"];
+    function tabFromHash() {
+      const h = (location.hash || "").replace("#", "");
+      return VALID_TABS.includes(h) ? h : null;
+    }
+    window.addEventListener("hashchange", () => {
+      const tab = tabFromHash();
+      if (tab && state.currentUser && tab !== state.activeTab) {
+        state.activeTab = tab;
+        render();
+      }
+    });
 
     function bindEvents() {
       document.querySelectorAll(".toggle-lang-btn").forEach(btn => {
@@ -3226,11 +3380,66 @@
           const fd = new FormData(loginForm);
           state.loginForm = {
             username: fd.get("username") || "",
-            password: fd.get("password") || ""
+            password: fd.get("password") || "",
+            remember: fd.get("remember") === "on"
           };
           handleLoginSubmit(e);
         });
         return;
+      }
+
+      const changePasswordForm = document.getElementById("changePasswordForm");
+      if (changePasswordForm) changePasswordForm.addEventListener("submit", handleChangeMyPassword);
+
+      const exportExpensesCsvBtn = document.getElementById("exportExpensesCsvBtn");
+      if (exportExpensesCsvBtn) {
+        exportExpensesCsvBtn.addEventListener("click", () => {
+          const isAr = state.lang === "ar";
+          const list = state.lastVisibleExpenses || [];
+          downloadCsv(
+            `expenses-${new Date().toISOString().slice(0, 10)}.csv`,
+            isAr ? ["التاريخ", "كود العميل", "العميل", "الموظف", "النوع", "البيان", "المبلغ", "مسوى"]
+                 : ["Date", "Client code", "Client", "Employee", "Type", "Description", "Amount", "Settled"],
+            list.map(ex => {
+              const c = getClientById(ex.client_id);
+              return [ex.expense_date, c?.client_code || "", c?.company_name || "", getUserName(ex.employee_id),
+                      expenseTypeLabel(ex.expense_type), cleanExpenseDescription(ex), Number(ex.amount) || 0,
+                      ex.is_settled ? (isAr ? "نعم" : "Yes") : (isAr ? "لا" : "No")];
+            })
+          );
+        });
+      }
+
+      const exportClientsCsvBtn = document.getElementById("exportClientsCsvBtn");
+      if (exportClientsCsvBtn) {
+        exportClientsCsvBtn.addEventListener("click", () => {
+          const isAr = state.lang === "ar";
+          downloadCsv(
+            `clients-${new Date().toISOString().slice(0, 10)}.csv`,
+            isAr ? ["الكود", "الاسم", "الكيان القانوني", "الملف الضريبي", "المأمورية", "الهاتف", "أتعاب المكتب", "المدفوع", "ملاحظات"]
+                 : ["Code", "Name", "Legal entity", "Tax number", "Tax office", "Phone", "Office fees", "Paid", "Notes"],
+            state.clients.map(c => [c.client_code, c.company_name, c.legal_entity, c.tax_number, c.tax_office, c.phone,
+                                    Number(c.office_fees) || 0, getClientPaidTotal(c), c.notes])
+          );
+        });
+      }
+
+      const backupAllBtn = document.getElementById("backupAllBtn");
+      if (backupAllBtn) {
+        backupAllBtn.addEventListener("click", () => {
+          const backup = {
+            created_at: new Date().toISOString(),
+            profiles: state.users, clients: state.clients, client_documents: state.documents, tasks: state.tasks,
+            client_expenses: state.expenses, client_statement_items: state.statementItems,
+            employee_custody: state.custodyEntries, client_payments: state.paymentEntries
+          };
+          const blob = new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" });
+          const a = document.createElement("a");
+          a.href = URL.createObjectURL(blob);
+          a.download = `eladl-backup-${new Date().toISOString().slice(0, 10)}.json`;
+          document.body.appendChild(a); a.click();
+          setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+        });
       }
 
       const logoutBtn = document.getElementById("logoutBtn");
@@ -3810,9 +4019,10 @@
             full_name: fd.get("full_name"),
             username: fd.get("username"),
             password: fd.get("password"),
-            email: fd.get("email"),
+            email: state.editUserForm.email,
             role: fd.get("role"),
-            can_view_full_statement: fd.get("can_view_full_statement") === "on"
+            can_view_full_statement: fd.get("can_view_full_statement") === "on",
+            is_active: fd.get("is_active") === "on"
           };
           handleSaveEditUser(e);
         });
@@ -3823,7 +4033,16 @@
       });
     }
 
-    loadAllData();
+    (async function start() {
+      const requestedTab = tabFromHash();
+      state.loading = true;
+      render();
+      const ok = await restoreSession();
+      if (ok && requestedTab) state.activeTab = requestedTab;
+      state.loading = false;
+      if (ok) await loadAllData();
+      else render();
+    })();
   </script>
 </body>
 </html>
