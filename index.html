@@ -167,6 +167,13 @@
       custodyEntries: [],
       statementItems: [],
       paymentEntries: [],
+      invoices: [],
+      auditEntries: [],
+      auditLoaded: false,
+      auditTableFilter: "",
+      invoiceStatusFilter: "",
+      invoiceSearch: "",
+      newInvoice: null,
       modal: null,
       newPayment: {
         client_id: "",
@@ -631,15 +638,18 @@
         await loadUsers();
         const me = state.users.find(u => String(u.id) === String(state.currentUser.id));
         if (me) state.currentUser = me;
-        const [clientsRes, docsRes, tasksRes, expRes, stmtRes, custodyRes, payRes] = await Promise.all([
+        const [clientsRes, docsRes, tasksRes, expRes, stmtRes, custodyRes, payRes, invRes] = await Promise.all([
           fetchAllRows("clients", "created_at"),
           fetchAllRows("client_documents", "uploaded_at"),
           fetchAllRows("tasks", "created_at"),
           fetchAllRows("client_expenses", "expense_date"),
           fetchAllRows("client_statement_items", "item_date"),
           fetchAllRows("employee_custody", "custody_date"),
-          fetchAllRows("client_payments", "payment_date")
+          fetchAllRows("client_payments", "payment_date"),
+          fetchAllRows("invoices", "invoice_no")
         ]);
+        state.invoices = invRes.error ? [] : (invRes.data || []);
+        state.auditLoaded = false;
 
         state.clients = clientsRes.data || [];
         state.documents = docsRes.data || [];
@@ -752,6 +762,9 @@
       state.custodyEntries = [];
       state.statementItems = [];
       state.paymentEntries = [];
+      state.invoices = [];
+      state.auditEntries = [];
+      state.auditLoaded = false;
       state.activeTab = "dashboard";
       state.loginError = "";
       state.modal = null;
@@ -1572,7 +1585,9 @@
         { id: "employee_statement", label: t("Employee Statement") }
       ];
       if (canStmt) navItems.push({ id: "statement", label: t("Client Statement") });
+      if (canStmt) navItems.push({ id: "invoices", label: isAr ? "الفواتير" : "Invoices" });
       if (canStmt) navItems.push({ id: "reports", label: isAr ? "التقارير" : "Reports" });
+      if (full) navItems.push({ id: "audit", label: isAr ? "سجل التعديلات" : "Audit Log" });
       if (full) navItems.push({ id: "users", label: t("Users & Access") });
 
       const hiddenOffsetClass = isAr ? "translate-x-full opacity-0 pointer-events-none" : "-translate-x-full opacity-0 pointer-events-none";
@@ -1647,7 +1662,9 @@
         employee_statement: t("Employee Statement"),
         statement: t("Client Statement"),
         users: t("Users & Access"),
-        reports: isAr ? "التقارير المالية" : "Financial Reports"
+        reports: isAr ? "التقارير المالية" : "Financial Reports",
+        invoices: isAr ? "الفواتير" : "Invoices",
+        audit: isAr ? "سجل التعديلات" : "Audit Log"
       };
 
       return `
@@ -1900,6 +1917,11 @@
             </div>
           </form>
         `;
+      }
+
+      if (state.modal === "invoice") {
+        modalTitle = isAr ? "فاتورة جديدة" : "New Invoice";
+        modalBody = renderInvoiceModal();
       }
 
       if (state.modal === "change_password") {
@@ -3116,7 +3138,10 @@
                           <td class="py-2 px-3 font-bold text-slate-700 whitespace-nowrap">${p.payment_date || "—"}</td>
                           <td class="py-2 px-3 text-slate-600">${p.notes || "—"}</td>
                           <td class="py-2 px-3 text-end font-extrabold text-emerald-700 whitespace-nowrap">${Number(p.amount || 0).toLocaleString()} ${unit}</td>
-                          <td class="py-2 px-3 text-end w-16">
+                          <td class="py-2 px-3 text-end w-28 whitespace-nowrap">
+                            <button type="button" data-payment-id="${p.id}" class="print-receipt-btn text-xs font-bold text-indigo-700 hover:underline me-2">
+                              ${isAr ? "إيصال" : "Receipt"}${p.receipt_no ? ` #${p.receipt_no}` : ""}
+                            </button>
                             <button type="button" data-payment-id="${p.id}" class="delete-payment-btn text-xs font-bold text-red-700 hover:underline">
                               ${isAr ? "حذف" : "Del"}
                             </button>
@@ -3381,6 +3406,355 @@
       `;
     }
 
+    // ---------- Arabic amount in words ----------
+    function arabicWordsBelow1000(n) {
+      const ones = ["", "واحد", "اثنان", "ثلاثة", "أربعة", "خمسة", "ستة", "سبعة", "ثمانية", "تسعة", "عشرة",
+        "أحد عشر", "اثنا عشر", "ثلاثة عشر", "أربعة عشر", "خمسة عشر", "ستة عشر", "سبعة عشر", "ثمانية عشر", "تسعة عشر"];
+      const tens = ["", "", "عشرون", "ثلاثون", "أربعون", "خمسون", "ستون", "سبعون", "ثمانون", "تسعون"];
+      const hundreds = ["", "مائة", "مائتان", "ثلاثمائة", "أربعمائة", "خمسمائة", "ستمائة", "سبعمائة", "ثمانمائة", "تسعمائة"];
+      const parts = [];
+      const h = Math.floor(n / 100), r = n % 100;
+      if (h) parts.push(hundreds[h]);
+      if (r) {
+        if (r < 20) parts.push(ones[r]);
+        else parts.push((r % 10 ? ones[r % 10] + " و" : "") + tens[Math.floor(r / 10)]);
+      }
+      return parts.join(" و");
+    }
+    function arabicNumberWords(n) {
+      n = Math.floor(Math.abs(n));
+      if (n === 0) return "صفر";
+      const scales = [
+        { v: 1e9, one: "مليار", two: "ملياران", few: "مليارات" },
+        { v: 1e6, one: "مليون", two: "مليونان", few: "ملايين" },
+        { v: 1e3, one: "ألف", two: "ألفان", few: "آلاف" }
+      ];
+      const parts = [];
+      for (const sc of scales) {
+        const q = Math.floor(n / sc.v);
+        if (!q) continue;
+        n %= sc.v;
+        if (q === 1) parts.push(sc.one);
+        else if (q === 2) parts.push(sc.two);
+        else if (q >= 3 && q <= 10) parts.push(arabicWordsBelow1000(q) + " " + sc.few);
+        else parts.push(arabicWordsBelow1000(q) + " " + sc.one);
+      }
+      if (n) parts.push(arabicWordsBelow1000(n));
+      return parts.join(" و");
+    }
+    function amountInArabicWords(amount) {
+      const total = Math.round((Number(amount) || 0) * 100);
+      const pounds = Math.floor(total / 100), piasters = total % 100;
+      return "فقط " + arabicNumberWords(pounds) + " جنيه مصري" + (piasters ? " و" + arabicNumberWords(piasters) + " قرش" : "") + " لا غير";
+    }
+
+    // ---------- Printable documents ----------
+    const OFFICE_NAME_AR = "مكتب العدل للمحاسبة والمراجعة";
+    function escapeHtml(v) {
+      return String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
+    function openPrintWindow(title, bodyHtml) {
+      const w = window.open("", "_blank");
+      if (!w) return showNotice(state.lang === "ar" ? "اسمح بالنوافذ المنبثقة لهذا الموقع للطباعة." : "Allow pop-ups to print.", "error");
+      w.document.write(`<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>${escapeHtml(title)}</title>
+        <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;700;800&display=swap" rel="stylesheet">
+        <style>
+          *{box-sizing:border-box} body{font-family:Cairo,Tahoma,sans-serif;color:#0f172a;margin:0;padding:32px;font-size:13px}
+          .doc{max-width:760px;margin:0 auto;border:1px solid #cbd5e1;border-radius:12px;padding:28px}
+          .head{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #0f172a;padding-bottom:14px;margin-bottom:18px}
+          .brand{font-size:18px;font-weight:800} .muted{color:#64748b;font-size:12px}
+          .title{font-size:20px;font-weight:800;text-align:left} table{width:100%;border-collapse:collapse;margin:14px 0}
+          th,td{border:1px solid #e2e8f0;padding:8px 10px;text-align:right} th{background:#f1f5f9;font-weight:700}
+          .num{text-align:left;font-family:monospace;white-space:nowrap} .total td{font-weight:800;background:#f8fafc}
+          .words{background:#f8fafc;border:1px dashed #94a3b8;border-radius:8px;padding:10px;margin:12px 0;font-weight:700}
+          .sign{display:flex;justify-content:space-between;margin-top:48px} .sign div{width:40%;border-top:1px solid #94a3b8;padding-top:6px;text-align:center}
+          .stamp{color:#b91c1c;font-weight:800;border:2px solid #b91c1c;display:inline-block;padding:2px 10px;border-radius:6px}
+          @media print{body{padding:0}.doc{border:none}}
+        </style></head><body><div class="doc">${bodyHtml}</div>
+        <script>window.onload=function(){setTimeout(function(){window.print()},400)}<\/script></body></html>`);
+      w.document.close();
+    }
+    function docHeader(title, no, date) {
+      return `<div class="head"><div><div class="brand">${OFFICE_NAME_AR}</div><div class="muted">El Adl Accounting & Auditing Office</div></div>
+        <div><div class="title">${title}</div><div class="muted">رقم: <b>${escapeHtml(no)}</b></div><div class="muted">التاريخ: <b>${escapeHtml(date)}</b></div></div></div>`;
+    }
+    function clientBlock(c) {
+      if (!c) return "";
+      return `<p><b>العميل:</b> ${escapeHtml(c.company_name)} (${escapeHtml(c.client_code)})
+        ${c.tax_number ? ` — <b>ملف ضريبي:</b> ${escapeHtml(c.tax_number)}` : ""}${c.tax_office ? ` — <b>مأمورية:</b> ${escapeHtml(c.tax_office)}` : ""}</p>`;
+    }
+    function printReceipt(paymentId) {
+      const p = state.paymentEntries.find(x => String(x.id) === String(paymentId));
+      if (!p) return;
+      const c = getClientById(p.client_id);
+      openPrintWindow(`إيصال استلام ${p.receipt_no || ""}`, `
+        ${docHeader("إيصال استلام نقدية", p.receipt_no || "—", p.payment_date || "")}
+        ${clientBlock(c)}
+        <p>استلمنا من السادة / <b>${escapeHtml(c?.company_name || "")}</b> مبلغ وقدره:</p>
+        <table><tr class="total"><td>المبلغ</td><td class="num">${(Number(p.amount) || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })} ج.م</td></tr></table>
+        <div class="words">${amountInArabicWords(p.amount)}</div>
+        <p><b>وذلك عن:</b> ${escapeHtml(p.notes || "أتعاب ومصروفات المكتب")}</p>
+        <div class="sign"><div>توقيع المستلم</div><div>ختم المكتب</div></div>`);
+    }
+    function printInvoice(invoiceId) {
+      const inv = state.invoices.find(x => String(x.id) === String(invoiceId));
+      if (!inv) return;
+      const c = getClientById(inv.client_id);
+      const items = Array.isArray(inv.items) ? inv.items : [];
+      const fmt = v => (Number(v) || 0).toLocaleString("en-US", { minimumFractionDigits: 2 });
+      openPrintWindow(`فاتورة ${inv.invoice_no}`, `
+        ${docHeader("فاتورة أتعاب", inv.invoice_no, inv.invoice_date)}
+        ${inv.status === "cancelled" ? `<p class="stamp">ملغاة</p>` : inv.status === "paid" ? `<p class="stamp" style="color:#047857;border-color:#047857">مدفوعة</p>` : ""}
+        ${clientBlock(c)}
+        ${inv.due_date ? `<p><b>تاريخ الاستحقاق:</b> ${escapeHtml(inv.due_date)}</p>` : ""}
+        <table><thead><tr><th style="width:40px">#</th><th>البيان</th><th style="width:160px">المبلغ (ج.م)</th></tr></thead><tbody>
+          ${items.map((it, i) => `<tr><td>${i + 1}</td><td>${escapeHtml(it.description)}</td><td class="num">${fmt(it.amount)}</td></tr>`).join("")}
+          <tr class="total"><td colspan="2">الإجمالي</td><td class="num">${fmt(inv.total)}</td></tr>
+        </tbody></table>
+        <div class="words">${amountInArabicWords(inv.total)}</div>
+        ${inv.notes ? `<p><b>ملاحظات:</b> ${escapeHtml(inv.notes)}</p>` : ""}
+        <div class="sign"><div>المحاسب</div><div>ختم المكتب</div></div>`);
+    }
+
+    // ---------- Invoices ----------
+    function blankInvoice(clientId) {
+      return {
+        client_id: clientId || state.clients[0]?.id || "",
+        invoice_date: new Date().toISOString().slice(0, 10),
+        due_date: "",
+        notes: "",
+        items: [{ description: "", amount: "" }]
+      };
+    }
+    function readInvoiceForm() {
+      const form = document.getElementById("invoiceForm");
+      if (!form || !state.newInvoice) return;
+      const fd = new FormData(form);
+      state.newInvoice.client_id = fd.get("client_id") || state.newInvoice.client_id;
+      state.newInvoice.invoice_date = fd.get("invoice_date") || state.newInvoice.invoice_date;
+      state.newInvoice.due_date = fd.get("due_date") || "";
+      state.newInvoice.notes = fd.get("notes") || "";
+      const descs = fd.getAll("item_description"), amts = fd.getAll("item_amount");
+      state.newInvoice.items = descs.map((d, i) => ({ description: d, amount: amts[i] }));
+    }
+    function invoiceStatusBadge(st) {
+      const isAr = state.lang === "ar";
+      const map = {
+        unpaid: ["bg-amber-50 text-amber-800", isAr ? "غير مدفوعة" : "Unpaid"],
+        paid: ["bg-emerald-50 text-emerald-700", isAr ? "مدفوعة" : "Paid"],
+        cancelled: ["bg-slate-100 text-slate-500 line-through", isAr ? "ملغاة" : "Cancelled"]
+      };
+      const [cls, label] = map[st] || map.unpaid;
+      return `<span class="text-xs font-bold px-2.5 py-0.5 rounded-full ${cls}">${label}</span>`;
+    }
+    async function handleSaveInvoice(e) {
+      e.preventDefault();
+      readInvoiceForm();
+      const isAr = state.lang === "ar";
+      const inv = state.newInvoice;
+      const items = inv.items
+        .map(it => ({ description: String(it.description || "").trim(), amount: Math.round((Number(it.amount) || 0) * 100) / 100 }))
+        .filter(it => it.description && it.amount);
+      if (!inv.client_id) return showNotice(isAr ? "اختر العميل." : "Choose a client.", "error");
+      if (!items.length) return showNotice(isAr ? "أضف بندًا واحدًا على الأقل بمبلغ." : "Add at least one line with an amount.", "error");
+      const total = items.reduce((s, it) => s + it.amount, 0);
+      const { error } = await db.from("invoices").insert([{
+        client_id: inv.client_id, invoice_date: inv.invoice_date, due_date: inv.due_date || null,
+        items, total, notes: inv.notes.trim() || null, status: "unpaid", created_by: state.currentUser?.id || null
+      }]);
+      if (error) return showNotice(error.message, "error");
+      state.modal = null;
+      state.newInvoice = null;
+      showNotice(isAr ? "تم إنشاء الفاتورة." : "Invoice created.");
+      await loadAllData();
+    }
+    async function handleSetInvoiceStatus(invoiceId, status) {
+      const isAr = state.lang === "ar";
+      if (status === "cancelled" && !confirm(isAr ? "إلغاء هذه الفاتورة؟ لا يمكن حذف الفواتير، فقط إلغاؤها." : "Cancel this invoice?")) return;
+      const { error } = await db.from("invoices").update({ status }).eq("id", invoiceId);
+      if (error) return showNotice(error.message, "error");
+      showNotice(isAr ? "تم تحديث حالة الفاتورة." : "Invoice updated.");
+      await loadAllData();
+    }
+    function renderInvoiceModal() {
+      const isAr = state.lang === "ar";
+      const inv = state.newInvoice || (state.newInvoice = blankInvoice());
+      const clientsSorted = [...state.clients].sort((a, b) => String(a.client_code || "").localeCompare(String(b.client_code || ""), undefined, { numeric: true }));
+      const total = inv.items.reduce((s, it) => s + (Number(it.amount) || 0), 0);
+      return `
+        <form id="invoiceForm" class="space-y-3.5">
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div class="sm:col-span-3">
+              <label class="block text-xs font-bold text-slate-600 mb-1">${isAr ? "العميل *" : "Client *"}</label>
+              <select name="client_id" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm bg-white">
+                ${clientsSorted.map(c => `<option value="${c.id}" ${String(c.id) === String(inv.client_id) ? "selected" : ""}>${escapeHtml(c.client_code)} - ${escapeHtml(c.company_name)}</option>`).join("")}
+              </select>
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-600 mb-1">${isAr ? "تاريخ الفاتورة" : "Date"}</label>
+              <input name="invoice_date" type="date" value="${inv.invoice_date}" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-600 mb-1">${isAr ? "تاريخ الاستحقاق" : "Due date"}</label>
+              <input name="due_date" type="date" value="${inv.due_date}" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
+            </div>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button type="button" id="invAddFeesBtn" class="text-xs font-bold px-2.5 py-1 rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-800">${isAr ? "+ أتعاب المكتب للعميل" : "+ Client office fees"}</button>
+            <button type="button" id="invAddExpensesBtn" class="text-xs font-bold px-2.5 py-1 rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-800">${isAr ? "+ المصروفات غير المسواة" : "+ Unsettled expenses"}</button>
+            <button type="button" id="invAddLineBtn" class="text-xs font-bold px-2.5 py-1 rounded-lg border border-slate-300">${isAr ? "+ بند فارغ" : "+ Line"}</button>
+          </div>
+          <div class="space-y-2">
+            ${inv.items.map((it, i) => `
+              <div class="flex gap-2 items-center">
+                <input name="item_description" value="${escapeHtml(it.description)}" placeholder="${isAr ? "البيان" : "Description"}" class="flex-1 rounded-lg border border-slate-300 px-3 py-1.5 text-sm" />
+                <input name="item_amount" type="number" step="0.01" value="${escapeHtml(it.amount)}" placeholder="0.00" class="w-32 rounded-lg border border-slate-300 px-3 py-1.5 text-sm" />
+                <button type="button" data-line="${i}" class="inv-remove-line-btn text-xs font-bold px-2 py-1 rounded border border-red-200 text-red-700">✕</button>
+              </div>`).join("")}
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-600 mb-1">${isAr ? "ملاحظات" : "Notes"}</label>
+            <input name="notes" value="${escapeHtml(inv.notes)}" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
+          </div>
+          <div class="flex items-center justify-between pt-2 border-t border-slate-100">
+            <span class="text-sm font-extrabold text-slate-900">${isAr ? "الإجمالي:" : "Total:"} ${total.toLocaleString()} ${isAr ? "ج.م" : "EGP"}</span>
+            <div class="flex gap-2">
+              <button type="button" class="close-modal-btn px-4 py-2 rounded-xl border border-slate-300 text-xs font-bold">${isAr ? "إلغاء" : "Cancel"}</button>
+              <button type="submit" class="px-5 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold">${isAr ? "حفظ الفاتورة" : "Save invoice"}</button>
+            </div>
+          </div>
+        </form>`;
+    }
+    function renderInvoices() {
+      if (!canViewStatement()) {
+        return `<div class="bg-white rounded-xl border border-slate-200 p-10 text-center"><h2 class="text-lg font-bold text-slate-900">Restricted</h2></div>`;
+      }
+      const isAr = state.lang === "ar";
+      const unit = isAr ? "ج.م" : "EGP";
+      const q = state.invoiceSearch.trim().toLowerCase();
+      const list = state.invoices.filter(inv => {
+        if (state.invoiceStatusFilter && inv.status !== state.invoiceStatusFilter) return false;
+        if (!q) return true;
+        const c = getClientById(inv.client_id);
+        return String(inv.invoice_no).includes(q) || matchesClientQuery(c || {}, q);
+      });
+      const active = state.invoices.filter(i => i.status !== "cancelled");
+      const sumOf = arr => arr.reduce((s, i) => s + (Number(i.total) || 0), 0);
+      return `
+        <div class="space-y-5">
+          <div class="grid grid-cols-3 gap-3">
+            <div class="bg-white rounded-xl border border-slate-200 px-4 py-3"><p class="text-xs text-slate-500">${isAr ? "إجمالي الفواتير" : "Total invoiced"}</p><p class="text-lg font-extrabold">${sumOf(active).toLocaleString()} ${unit}</p></div>
+            <div class="bg-white rounded-xl border border-slate-200 px-4 py-3"><p class="text-xs text-slate-500">${isAr ? "مدفوعة" : "Paid"}</p><p class="text-lg font-extrabold text-emerald-700">${sumOf(active.filter(i => i.status === "paid")).toLocaleString()} ${unit}</p></div>
+            <div class="bg-white rounded-xl border border-slate-200 px-4 py-3"><p class="text-xs text-slate-500">${isAr ? "غير مدفوعة" : "Unpaid"}</p><p class="text-lg font-extrabold text-amber-700">${sumOf(active.filter(i => i.status === "unpaid")).toLocaleString()} ${unit}</p></div>
+          </div>
+          <div class="bg-white rounded-xl border border-slate-200 p-3.5 flex flex-wrap items-center justify-between gap-3">
+            <div class="flex items-center gap-2 flex-wrap">
+              <input id="invoiceSearchInput" value="${escapeHtml(state.invoiceSearch)}" placeholder="${isAr ? "بحث برقم الفاتورة أو العميل..." : "Search invoice no. or client..."}" class="w-56 rounded-lg border border-slate-300 px-3 py-1.5 text-xs bg-slate-50" />
+              <select id="invoiceStatusSelect" class="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white">
+                <option value="">${isAr ? "كل الحالات" : "All"}</option>
+                <option value="unpaid" ${state.invoiceStatusFilter === "unpaid" ? "selected" : ""}>${isAr ? "غير مدفوعة" : "Unpaid"}</option>
+                <option value="paid" ${state.invoiceStatusFilter === "paid" ? "selected" : ""}>${isAr ? "مدفوعة" : "Paid"}</option>
+                <option value="cancelled" ${state.invoiceStatusFilter === "cancelled" ? "selected" : ""}>${isAr ? "ملغاة" : "Cancelled"}</option>
+              </select>
+            </div>
+            <button type="button" id="newInvoiceBtn" class="px-3.5 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-bold">${isAr ? "+ فاتورة جديدة" : "+ New invoice"}</button>
+          </div>
+          <div class="bg-white rounded-xl border border-slate-200 overflow-x-auto">
+            <table class="w-full text-sm">
+              <thead><tr class="bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-500">
+                <th class="py-2.5 px-3.5 text-start">${isAr ? "رقم" : "No."}</th><th class="py-2.5 px-3.5 text-start">${isAr ? "التاريخ" : "Date"}</th>
+                <th class="py-2.5 px-3.5 text-start">${isAr ? "العميل" : "Client"}</th><th class="py-2.5 px-3.5 text-end">${isAr ? "الإجمالي" : "Total"}</th>
+                <th class="py-2.5 px-3.5 text-start">${isAr ? "الحالة" : "Status"}</th><th class="py-2.5 px-3.5 text-end">${isAr ? "إجراء" : "Action"}</th></tr></thead>
+              <tbody class="divide-y divide-slate-100">
+                ${list.length === 0 ? `<tr><td colspan="6" class="py-6 text-center text-xs text-slate-400">${isAr ? "لا توجد فواتير." : "No invoices."}</td></tr>` : list.map(inv => {
+                  const c = getClientById(inv.client_id);
+                  return `<tr>
+                    <td class="py-2.5 px-3.5 font-mono font-bold text-xs">${inv.invoice_no}</td>
+                    <td class="py-2.5 px-3.5 text-xs">${inv.invoice_date || ""}</td>
+                    <td class="py-2.5 px-3.5 text-xs font-bold">${escapeHtml(c?.client_code || "")} - ${escapeHtml(c?.company_name || "")}</td>
+                    <td class="py-2.5 px-3.5 text-end font-extrabold text-xs">${(Number(inv.total) || 0).toLocaleString()} ${unit}</td>
+                    <td class="py-2.5 px-3.5">${invoiceStatusBadge(inv.status)}</td>
+                    <td class="py-2.5 px-3.5 text-end whitespace-nowrap">
+                      <button type="button" data-invoice-id="${inv.id}" class="print-invoice-btn text-xs font-bold px-2.5 py-1 rounded border border-slate-300">${isAr ? "طباعة" : "Print"}</button>
+                      ${inv.status === "unpaid" ? `<button type="button" data-invoice-id="${inv.id}" data-status="paid" class="invoice-status-btn text-xs font-bold px-2.5 py-1 rounded border border-emerald-300 text-emerald-700">${isAr ? "تم الدفع" : "Mark paid"}</button>` : ""}
+                      ${inv.status === "paid" ? `<button type="button" data-invoice-id="${inv.id}" data-status="unpaid" class="invoice-status-btn text-xs font-bold px-2.5 py-1 rounded border border-slate-300">${isAr ? "إرجاع لغير مدفوعة" : "Mark unpaid"}</button>` : ""}
+                      ${inv.status !== "cancelled" ? `<button type="button" data-invoice-id="${inv.id}" data-status="cancelled" class="invoice-status-btn text-xs font-bold px-2.5 py-1 rounded border border-red-200 text-red-700">${isAr ? "إلغاء" : "Cancel"}</button>` : ""}
+                    </td></tr>`;
+                }).join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>`;
+    }
+
+    // ---------- Audit log ----------
+    const AUDIT_TABLE_LABELS = {
+      clients: ["العملاء", "Clients"], client_documents: ["المستندات", "Documents"], tasks: ["المهام", "Tasks"],
+      client_expenses: ["المصروفات", "Expenses"], client_statement_items: ["بنود الكشف", "Statement items"],
+      employee_custody: ["العهد", "Custody"], client_payments: ["الدفعات", "Payments"], profiles: ["المستخدمين", "Users"],
+      invoices: ["الفواتير", "Invoices"]
+    };
+    async function loadAuditLog() {
+      let query = db.from("audit_log").select("*").order("at", { ascending: false }).limit(300);
+      if (state.auditTableFilter) query = query.eq("table_name", state.auditTableFilter);
+      const { data, error } = await query;
+      state.auditEntries = error ? [] : (data || []);
+      state.auditLoaded = true;
+      if (error) showNotice(error.message, "error");
+      render();
+    }
+    function auditSummary(e) {
+      const isAr = state.lang === "ar";
+      const row = e.new_data || e.old_data || {};
+      const name = row.company_name || row.full_name || row.title || row.description || row.doc_title || row.requirement_title
+        || (row.invoice_no ? `#${row.invoice_no}` : "") || (row.amount ? `${row.amount}` : "");
+      const skip = ["updated_at", "created_at", "id"];
+      let changes = "";
+      if (e.action === "UPDATE" && e.old_data && e.new_data) {
+        changes = Object.keys(e.new_data)
+          .filter(k => !skip.includes(k) && JSON.stringify(e.old_data[k]) !== JSON.stringify(e.new_data[k]))
+          .slice(0, 4)
+          .map(k => `<span class="font-mono">${escapeHtml(k)}</span>: ${escapeHtml(String(e.old_data[k] ?? "—").slice(0, 40))} ← ${escapeHtml(String(e.new_data[k] ?? "—").slice(0, 40))}`)
+          .join("<br>");
+      }
+      return `<b>${escapeHtml(String(name).slice(0, 60))}</b>${changes ? `<div class="text-[11px] text-slate-500 mt-1">${changes}</div>` : ""}`;
+    }
+    function renderAudit() {
+      if (!isFullAccess()) return `<div class="bg-white rounded-xl border border-slate-200 p-10 text-center"><h2 class="text-lg font-bold">Access Denied</h2></div>`;
+      const isAr = state.lang === "ar";
+      if (!state.auditLoaded) { setTimeout(loadAuditLog, 0); }
+      const actionLabel = a => ({ INSERT: isAr ? "إضافة" : "Added", UPDATE: isAr ? "تعديل" : "Edited", DELETE: isAr ? "حذف" : "Deleted" }[a] || a);
+      const actionCls = a => ({ INSERT: "bg-emerald-50 text-emerald-700", UPDATE: "bg-indigo-50 text-indigo-700", DELETE: "bg-red-50 text-red-700" }[a] || "");
+      return `
+        <div class="space-y-5">
+          <div class="bg-white rounded-xl border border-slate-200 p-3.5 flex items-center justify-between gap-3">
+            <select id="auditTableSelect" class="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white">
+              <option value="">${isAr ? "كل الأقسام" : "All sections"}</option>
+              ${Object.entries(AUDIT_TABLE_LABELS).map(([k, v]) => `<option value="${k}" ${state.auditTableFilter === k ? "selected" : ""}>${isAr ? v[0] : v[1]}</option>`).join("")}
+            </select>
+            <span class="text-xs text-slate-500">${isAr ? "آخر 300 عملية" : "Last 300 changes"}</span>
+          </div>
+          <div class="bg-white rounded-xl border border-slate-200 overflow-x-auto">
+            <table class="w-full text-sm">
+              <thead><tr class="bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-500">
+                <th class="py-2.5 px-3.5 text-start">${isAr ? "الوقت" : "Time"}</th><th class="py-2.5 px-3.5 text-start">${isAr ? "المستخدم" : "User"}</th>
+                <th class="py-2.5 px-3.5 text-start">${isAr ? "القسم" : "Section"}</th><th class="py-2.5 px-3.5 text-start">${isAr ? "العملية" : "Action"}</th>
+                <th class="py-2.5 px-3.5 text-start">${isAr ? "التفاصيل" : "Details"}</th></tr></thead>
+              <tbody class="divide-y divide-slate-100">
+                ${!state.auditLoaded ? `<tr><td colspan="5" class="py-6 text-center text-xs text-slate-400">${t("Loading data from Supabase...")}</td></tr>`
+                  : state.auditEntries.length === 0 ? `<tr><td colspan="5" class="py-6 text-center text-xs text-slate-400">${isAr ? "لا توجد عمليات مسجلة بعد." : "No changes recorded yet."}</td></tr>`
+                  : state.auditEntries.map(e => `<tr class="align-top">
+                    <td class="py-2.5 px-3.5 text-xs font-mono whitespace-nowrap">${new Date(e.at).toLocaleString(isAr ? "ar-EG" : "en-GB")}</td>
+                    <td class="py-2.5 px-3.5 text-xs font-bold">${escapeHtml(e.actor_name || (isAr ? "النظام" : "System"))}</td>
+                    <td class="py-2.5 px-3.5 text-xs">${(AUDIT_TABLE_LABELS[e.table_name] || [e.table_name, e.table_name])[isAr ? 0 : 1]}</td>
+                    <td class="py-2.5 px-3.5"><span class="text-xs font-bold px-2 py-0.5 rounded-full ${actionCls(e.action)}">${actionLabel(e.action)}</span></td>
+                    <td class="py-2.5 px-3.5 text-xs">${auditSummary(e)}</td></tr>`).join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>`;
+    }
+
     function renderUsers() {
       if (!isFullAccess()) {
         return `<div class="bg-white rounded-xl border border-slate-200 p-10 text-center"><h2 class="text-lg font-bold text-slate-900">Access Denied</h2></div>`;
@@ -3495,6 +3869,8 @@
       else if (state.activeTab === "statement") bodyHtml = renderStatement();
       else if (state.activeTab === "users") bodyHtml = renderUsers();
       else if (state.activeTab === "reports") bodyHtml = renderReports();
+      else if (state.activeTab === "invoices") bodyHtml = renderInvoices();
+      else if (state.activeTab === "audit") bodyHtml = renderAudit();
 
       root.innerHTML = `
         <div class="min-h-screen flex flex-col">
@@ -3526,7 +3902,7 @@
       }
     }
 
-    const VALID_TABS = ["dashboard", "archive", "tasks", "expenses", "employee_statement", "statement", "users", "reports"];
+    const VALID_TABS = ["dashboard", "archive", "tasks", "expenses", "employee_statement", "statement", "users", "reports", "invoices", "audit"];
     function tabFromHash() {
       const h = (location.hash || "").replace("#", "");
       return VALID_TABS.includes(h) ? h : null;
@@ -3610,6 +3986,47 @@
           document.body.appendChild(a); a.click();
           setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
         });
+      }
+
+      document.querySelectorAll(".print-receipt-btn").forEach(btn => btn.addEventListener("click", () => printReceipt(btn.dataset.paymentId)));
+      document.querySelectorAll(".print-invoice-btn").forEach(btn => btn.addEventListener("click", () => printInvoice(btn.dataset.invoiceId)));
+      document.querySelectorAll(".invoice-status-btn").forEach(btn => btn.addEventListener("click", () => handleSetInvoiceStatus(btn.dataset.invoiceId, btn.dataset.status)));
+      const newInvoiceBtn = document.getElementById("newInvoiceBtn");
+      if (newInvoiceBtn) newInvoiceBtn.addEventListener("click", () => { state.newInvoice = blankInvoice(); openModal("invoice"); });
+      const invoiceSearchInput = document.getElementById("invoiceSearchInput");
+      if (invoiceSearchInput) invoiceSearchInput.addEventListener("change", () => { state.invoiceSearch = invoiceSearchInput.value; render(); });
+      const invoiceStatusSelect = document.getElementById("invoiceStatusSelect");
+      if (invoiceStatusSelect) invoiceStatusSelect.addEventListener("change", () => { state.invoiceStatusFilter = invoiceStatusSelect.value; render(); });
+      const auditTableSelect = document.getElementById("auditTableSelect");
+      if (auditTableSelect) auditTableSelect.addEventListener("change", () => { state.auditTableFilter = auditTableSelect.value; state.auditLoaded = false; render(); });
+
+      const invoiceForm = document.getElementById("invoiceForm");
+      if (invoiceForm) {
+        invoiceForm.addEventListener("submit", handleSaveInvoice);
+        invoiceForm.querySelector('[name="client_id"]').addEventListener("change", () => { readInvoiceForm(); render(); });
+        invoiceForm.querySelectorAll('[name="item_amount"]').forEach(inp => inp.addEventListener("change", () => { readInvoiceForm(); render(); }));
+        const isAr = state.lang === "ar";
+        const dropEmpty = () => { state.newInvoice.items = state.newInvoice.items.filter(it => String(it.description || "").trim() || Number(it.amount)); };
+        document.getElementById("invAddLineBtn").addEventListener("click", () => { readInvoiceForm(); state.newInvoice.items.push({ description: "", amount: "" }); render(); });
+        document.getElementById("invAddFeesBtn").addEventListener("click", () => {
+          readInvoiceForm(); dropEmpty();
+          const c = getClientById(state.newInvoice.client_id);
+          state.newInvoice.items.push({ description: isAr ? "أتعاب مهنية - مكتب العدل" : "Professional fees", amount: Number(c?.office_fees) || "" });
+          render();
+        });
+        document.getElementById("invAddExpensesBtn").addEventListener("click", () => {
+          readInvoiceForm(); dropEmpty();
+          state.expenses.filter(ex => String(ex.client_id) === String(state.newInvoice.client_id) && !ex.is_settled).forEach(ex => {
+            state.newInvoice.items.push({ description: `${expenseTypeLabel(ex.expense_type)} - ${cleanExpenseDescription(ex) || ""} (${ex.expense_date})`, amount: Number(ex.amount) || 0 });
+          });
+          if (!state.newInvoice.items.length) state.newInvoice.items.push({ description: "", amount: "" });
+          render();
+        });
+        invoiceForm.querySelectorAll(".inv-remove-line-btn").forEach(btn => btn.addEventListener("click", () => {
+          readInvoiceForm(); state.newInvoice.items.splice(Number(btn.dataset.line), 1);
+          if (!state.newInvoice.items.length) state.newInvoice.items.push({ description: "", amount: "" });
+          render();
+        }));
       }
 
       const reportMonthInput = document.getElementById("reportMonthInput");
