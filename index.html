@@ -40,7 +40,7 @@
     const SUPABASE_URL = "https://dpuqpthmqgzywicjcjnt.supabase.co";
     const SUPABASE_ANON_KEY = "sb_publishable_LAVKWNUk0NwraByyikvSJg_e-7dKpss";
     const SESSION_KEY = "eladl_session_token";
-    const PROFILE_COLUMNS = "id,full_name,username,email,role,can_view_full_statement,is_active,created_at";
+    const PROFILE_COLUMNS = "id,full_name,username,email,role,can_view_full_statement,can_add_clients,is_active,created_at";
     function getSessionToken() {
       return localStorage.getItem(SESSION_KEY) || sessionStorage.getItem(SESSION_KEY) || "";
     }
@@ -571,6 +571,11 @@
       return isFullAccess() || isReviewer() || Boolean(state.currentUser.can_view_full_statement);
     }
 
+    function canAddClients() {
+      if (!state.currentUser) return false;
+      return isFullAccess() || Boolean(state.currentUser.can_add_clients);
+    }
+
     function isAdelUser(u) {
       if (!u) return false;
       return u.role === "Full Access";
@@ -952,7 +957,7 @@
 
       const stmtAllowed = role === "Full Access" || role === "Reviewer" ? true : Boolean(can_view_full_statement);
 
-      const { error } = await db.rpc("admin_save_user", {
+      const { data, error } = await db.rpc("admin_save_user", {
         p_id: null,
         p_full_name: full_name.trim(),
         p_username: cleanUsername,
@@ -963,6 +968,9 @@
         p_password: password.trim()
       });
       if (error) return showNotice(userRpcErrorMessage(error), "error");
+      if (data && state.newUser.can_add_clients) {
+        await db.rpc("admin_set_user_permissions", { p_id: data, p_can_add_clients: true });
+      }
       state.newUser = {
         full_name: "",
         username: "",
@@ -987,7 +995,8 @@
         email: u.email || "",
         is_active: u.is_active !== false,
         role: u.role || "Staff",
-        can_view_full_statement: Boolean(u.can_view_full_statement)
+        can_view_full_statement: Boolean(u.can_view_full_statement),
+        can_add_clients: Boolean(u.can_add_clients)
       };
       render();
     }
@@ -1018,6 +1027,8 @@
       });
 
       if (error) return showNotice(userRpcErrorMessage(error), "error");
+      const permRes = await db.rpc("admin_set_user_permissions", { p_id: state.editingUserId, p_can_add_clients: Boolean(f.can_add_clients) });
+      if (permRes.error) return showNotice(userRpcErrorMessage(permRes.error), "error");
       if (state.currentUser && String(state.currentUser.id) === String(state.editingUserId)) {
         state.currentUser = { ...state.currentUser, full_name: f.full_name.trim(), username: cleanUsername, role: f.role, can_view_full_statement: stmtAllowed };
       }
@@ -1047,7 +1058,7 @@
 
     async function handleAddClient(e) {
       e.preventDefault();
-      if (!isFullAccess()) return showNotice("Only Full Access can add new clients.", "error");
+      if (!canAddClients()) return showNotice(state.lang === "ar" ? "ليس لديك صلاحية إضافة عملاء." : "You don't have permission to add clients.", "error");
       const c = state.newClient;
       if (!c.client_code.trim() || !c.company_name.trim()) {
         return showNotice("Client code and company name are required.", "error");
@@ -1911,6 +1922,10 @@
               <input name="can_view_full_statement" type="checkbox" class="rounded border-slate-300" />
               ${isAr ? "السماح بعرض كشف حساب العميل" : "Allow viewing full client statements"}
             </label>
+            <label class="sm:col-span-2 flex items-center gap-2 text-xs text-slate-700">
+              <input name="can_add_clients" type="checkbox" class="rounded border-slate-300" />
+              ${isAr ? "السماح بإضافة عملاء جدد في الأرشيف" : "Allow adding new clients to the archive"}
+            </label>
             <div class="sm:col-span-2 flex justify-end gap-2 pt-2">
               <button type="button" class="close-modal-btn px-4 py-2 rounded-xl border border-slate-300 text-xs font-bold">${isAr ? "إلغاء" : "Cancel"}</button>
               <button type="submit" class="px-5 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold">${isAr ? "إنشاء مستخدم" : "Create User"}</button>
@@ -1992,6 +2007,8 @@
                 <button type="button" data-open-modal="task" class="open-modal-btn px-3.5 py-2 rounded-xl bg-indigo-600 text-white text-xs font-bold hover:bg-indigo-700 transition">
                   ${isAr ? "+ إسناد مهمة" : "+ Assign Task"}
                 </button>
+              ` : ""}
+              ${canAddClients() ? `
                 <button type="button" data-open-modal="client" class="open-modal-btn px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-slate-800 text-xs font-bold hover:bg-slate-50 transition">
                   ${isAr ? "+ عميل جديد" : "+ New Client"}
                 </button>
@@ -2127,7 +2144,7 @@
                 ${filteredClients.length} ${isAr ? "عميل" : "clients"}
               </span>
             </div>
-            ${full ? `
+            ${canAddClients() ? `
               <button type="button" data-open-modal="client" class="open-modal-btn px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800">
                 ${isAr ? "+ عميل جديد" : "+ New Client"}
               </button>
@@ -3800,6 +3817,10 @@
                 ${isAr ? "السماح بعرض كشف حساب العميل" : "Allow viewing full client statements"}
               </label>
               <label class="sm:col-span-4 flex items-center gap-2 text-xs text-slate-700">
+                <input name="can_add_clients" type="checkbox" ${state.editUserForm.can_add_clients ? "checked" : ""} class="rounded border-slate-300" />
+                ${isAr ? "السماح بإضافة عملاء جدد في الأرشيف" : "Allow adding new clients to the archive"}
+              </label>
+              <label class="sm:col-span-4 flex items-center gap-2 text-xs text-slate-700">
                 <input name="is_active" type="checkbox" ${state.editUserForm.is_active !== false ? "checked" : ""} class="rounded border-slate-300" />
                 ${isAr ? "الحساب نشط (إلغاء التحديد يوقف دخول المستخدم فورًا)" : "Account active (unchecking blocks sign-in immediately)"}
               </label>
@@ -3830,7 +3851,7 @@
                         <td class="py-3 px-3.5 font-bold text-slate-900">${u.full_name}</td>
                         <td class="py-3 px-3.5 text-xs font-mono text-slate-700">${u.username || "—"}</td>
                         <td class="py-3 px-3.5 text-xs font-bold ${u.is_active !== false ? "text-emerald-700" : "text-red-600"}">${u.is_active !== false ? (isAr ? "نشط" : "Active") : (isAr ? "موقوف" : "Disabled")}</td>
-                        <td class="py-3 px-3.5"><span class="text-xs font-bold px-2.5 py-0.5 rounded-full ${isAdel ? "bg-indigo-50 text-indigo-700" : "bg-slate-100 text-slate-700"}">${u.role}</span></td>
+                        <td class="py-3 px-3.5"><span class="text-xs font-bold px-2.5 py-0.5 rounded-full ${isAdel ? "bg-indigo-50 text-indigo-700" : "bg-slate-100 text-slate-700"}">${u.role}</span>${!isAdel && u.can_add_clients ? ` <span class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700">${isAr ? "يضيف عملاء" : "Adds clients"}</span>` : ""}</td>
                         <td class="py-3 px-3.5 text-end">
                           <div class="inline-flex items-center gap-1.5">
                             <button type="button" data-user-id="${u.id}" class="edit-user-btn text-xs font-bold px-2.5 py-1 rounded border border-slate-300">${isAr ? "تعديل" : "Edit"}</button>
@@ -4599,7 +4620,8 @@
             password: fd.get("password"),
             email: fd.get("email"),
             role: fd.get("role"),
-            can_view_full_statement: fd.get("can_view_full_statement") === "on"
+            can_view_full_statement: fd.get("can_view_full_statement") === "on",
+            can_add_clients: fd.get("can_add_clients") === "on"
           };
           handleAddUser(e);
         });
@@ -4628,6 +4650,7 @@
             email: state.editUserForm.email,
             role: fd.get("role"),
             can_view_full_statement: fd.get("can_view_full_statement") === "on",
+            can_add_clients: fd.get("can_add_clients") === "on",
             is_active: fd.get("is_active") === "on"
           };
           handleSaveEditUser(e);
