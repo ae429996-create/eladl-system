@@ -168,6 +168,10 @@
       statementItems: [],
       paymentEntries: [],
       invoices: [],
+      taskUpdates: [],
+      followTaskId: null,
+      followEmployeeFilter: "ALL",
+      followWhenFilter: "ALL",
       auditEntries: [],
       auditLoaded: false,
       auditTableFilter: "",
@@ -654,7 +658,7 @@
         await loadUsers();
         const me = state.users.find(u => String(u.id) === String(state.currentUser.id));
         if (me) state.currentUser = me;
-        const [clientsRes, docsRes, tasksRes, expRes, stmtRes, custodyRes, payRes, invRes] = await Promise.all([
+        const [clientsRes, docsRes, tasksRes, expRes, stmtRes, custodyRes, payRes, invRes, updRes] = await Promise.all([
           fetchAllRows("clients", "created_at"),
           fetchAllRows("client_documents", "uploaded_at"),
           fetchAllRows("tasks", "created_at"),
@@ -662,9 +666,11 @@
           fetchAllRows("client_statement_items", "item_date"),
           fetchAllRows("employee_custody", "custody_date"),
           fetchAllRows("client_payments", "payment_date"),
-          fetchAllRows("invoices", "invoice_no")
+          fetchAllRows("invoices", "invoice_no"),
+          fetchAllRows("task_updates", "created_at")
         ]);
         state.invoices = invRes.error ? [] : (invRes.data || []);
+        state.taskUpdates = updRes.error ? [] : (updRes.data || []);
         state.auditLoaded = false;
 
         state.clients = clientsRes.data || [];
@@ -779,6 +785,7 @@
       state.statementItems = [];
       state.paymentEntries = [];
       state.invoices = [];
+      state.taskUpdates = [];
       state.auditEntries = [];
       state.auditLoaded = false;
       state.activeTab = "dashboard";
@@ -1628,6 +1635,7 @@
         { id: "employee_statement", label: t("Employee Statement") }
       ];
       if (canStmt) navItems.push({ id: "statement", label: t("Client Statement") });
+      navItems.push({ id: "followup", label: isAr ? "كروت المتابعة" : "Follow-up Cards" });
       if (canStmt) navItems.push({ id: "invoices", label: isAr ? "الفواتير" : "Invoices" });
       if (canStmt) navItems.push({ id: "reports", label: isAr ? "التقارير" : "Reports" });
       if (full) navItems.push({ id: "audit", label: isAr ? "سجل التعديلات" : "Audit Log" });
@@ -1707,6 +1715,7 @@
         users: t("Users & Access"),
         reports: isAr ? "التقارير المالية" : "Financial Reports",
         invoices: isAr ? "الفواتير" : "Invoices",
+        followup: isAr ? "كروت المتابعة" : "Follow-up Cards",
         audit: isAr ? "سجل التعديلات" : "Audit Log"
       };
 
@@ -1972,6 +1981,11 @@
             </div>
           </form>
         `;
+      }
+
+      if (state.modal === "task_follow") {
+        modalTitle = isAr ? "متابعة المهمة" : "Task follow-up";
+        modalBody = renderTaskFollowModal();
       }
 
       if (state.modal === "invoice") {
@@ -2480,6 +2494,7 @@
                           <p class="font-bold text-slate-900">${tItem.title}</p>
                           ${cleanDetailText ? `<p class="text-xs text-slate-500 mt-0.5">${cleanDetailText}</p>` : ""}
                           ${tItem.due_date ? `<span class="text-[11px] text-slate-400">${tItem.due_date}</span>` : ""}
+                          ${renderLatestUpdateLine(tItem.id)}
                         </td>
                         <td class="py-3 px-3.5 text-xs font-bold text-slate-700 whitespace-nowrap">
                           ${full ? `
@@ -2496,6 +2511,7 @@
                         <td class="py-3 px-3.5 text-end whitespace-nowrap">
                           <div class="inline-flex items-center gap-1.5">
                             ${driveLink ? `<a href="${driveLink}" target="_blank" rel="noopener noreferrer" class="text-xs font-bold px-2 py-1 rounded border border-indigo-200 text-indigo-700">Drive</a>` : ""}
+                            <button type="button" data-task-id="${tItem.id}" class="follow-task-btn text-xs font-bold px-2 py-1 rounded border border-emerald-300 bg-emerald-50 text-emerald-800">${isAr ? "متابعة" : "Update"}</button>
                             <button type="button" data-task-id="${tItem.id}" class="attach-drive-btn text-xs font-bold px-2 py-1 rounded border border-slate-300 text-slate-700">${isAr ? "رابط" : "Link"}</button>
                             ${full ? `
                               <button type="button" data-task-id="${tItem.id}" class="edit-task-btn text-xs font-bold px-2 py-1 rounded border border-slate-300 text-slate-700">${isAr ? "تعديل" : "Edit"}</button>
@@ -3577,6 +3593,206 @@
         <div class="sign"><div>المحاسب</div><div>ختم المكتب</div></div>`);
     }
 
+    // ---------- Follow-up cards ----------
+    function localDateStr(d = new Date()) {
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    }
+    function updatesForTask(taskId) {
+      return state.taskUpdates.filter(u => String(u.task_id) === String(taskId))
+        .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+    }
+    function daysBetween(a, b) {
+      return Math.round((new Date(b + "T00:00:00") - new Date(a + "T00:00:00")) / 86400000);
+    }
+    function nextDateBadge(nextDate) {
+      const isAr = state.lang === "ar";
+      if (!nextDate) return "";
+      const d = daysBetween(localDateStr(), nextDate);
+      const [cls, label] = d < 0 ? ["bg-red-50 text-red-700 border-red-200", isAr ? `متأخر ${-d} يوم` : `${-d}d overdue`]
+        : d === 0 ? ["bg-amber-50 text-amber-800 border-amber-200", isAr ? "النهارده" : "Today"]
+        : d === 1 ? ["bg-indigo-50 text-indigo-700 border-indigo-200", isAr ? "بكرة" : "Tomorrow"]
+        : ["bg-slate-50 text-slate-600 border-slate-200", isAr ? `بعد ${d} يوم` : `in ${d}d`];
+      return `<span class="text-[11px] font-bold px-2 py-0.5 rounded-full border ${cls}">${label} · ${nextDate}</span>`;
+    }
+    function renderLatestUpdateLine(taskId) {
+      const isAr = state.lang === "ar";
+      const u = updatesForTask(taskId)[0];
+      if (!u) return "";
+      return `<div class="mt-1.5 text-[11px] text-slate-600 bg-emerald-50/60 border border-emerald-100 rounded-lg px-2 py-1">
+        <b>${isAr ? "آخر متابعة" : "Last"} (${u.update_date}):</b> ${escapeHtml(u.done_text)}
+        ${u.next_step ? `<br><b>${isAr ? "الخطوة الجاية:" : "Next:"}</b> ${escapeHtml(u.next_step)} ${nextDateBadge(u.next_date)}` : ""}
+      </div>`;
+    }
+    function canFollowTask(task) {
+      return isFullAccess() || String(task.assigned_to) === String(state.currentUser?.id);
+    }
+    async function handleSaveTaskUpdate(e) {
+      e.preventDefault();
+      const isAr = state.lang === "ar";
+      const task = state.tasks.find(t => String(t.id) === String(state.followTaskId));
+      if (!task) return;
+      const fd = new FormData(e.target);
+      const done = String(fd.get("done_text") || "").trim();
+      if (!done) return showNotice(isAr ? "اكتب إيه اللي اتعمل." : "Write what was done.", "error");
+      const stage = fd.get("stage_after") || task.stage;
+      const { error } = await db.from("task_updates").insert([{
+        task_id: task.id,
+        employee_id: state.currentUser.id,
+        update_date: fd.get("update_date") || localDateStr(),
+        done_text: done,
+        next_step: String(fd.get("next_step") || "").trim() || null,
+        next_date: fd.get("next_date") || null,
+        stage_after: stage
+      }]);
+      if (error) return showNotice(error.message, "error");
+      if (stage !== task.stage) {
+        const r = await db.from("tasks").update({ stage, updated_at: new Date().toISOString() }).eq("id", task.id);
+        if (r.error) showNotice(r.error.message, "error");
+      }
+      showNotice(isAr ? "تم حفظ المتابعة." : "Update saved.");
+      await loadAllData();
+      state.followTaskId = task.id;
+      state.modal = "task_follow";
+      render();
+    }
+    async function handleDeleteTaskUpdate(id) {
+      const isAr = state.lang === "ar";
+      if (!confirm(isAr ? "حذف هذه المتابعة؟" : "Delete this update?")) return;
+      const { error } = await db.from("task_updates").delete().eq("id", id);
+      if (error) return showNotice(error.message, "error");
+      await loadAllData();
+      state.modal = "task_follow";
+      render();
+    }
+    function renderTaskFollowModal() {
+      const isAr = state.lang === "ar";
+      const task = state.tasks.find(t => String(t.id) === String(state.followTaskId));
+      if (!task) return "";
+      const ups = updatesForTask(task.id);
+      const canAdd = canFollowTask(task);
+      return `
+        <div class="space-y-4">
+          <div class="rounded-xl bg-slate-50 border border-slate-200 p-3 text-xs">
+            <p class="font-extrabold text-slate-900 text-sm">${escapeHtml(task.title)}</p>
+            <p class="text-slate-600 mt-0.5">${getClientLabel(task.client_id)} · ${isAr ? "المسؤول:" : "Assignee:"} <b>${getUserName(task.assigned_to)}</b> · ${stageLabel(task.stage)}</p>
+          </div>
+          ${canAdd ? `
+          <form id="taskUpdateForm" class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div class="sm:col-span-2">
+              <label class="block text-xs font-bold text-slate-600 mb-1">${isAr ? "عملت إيه النهارده؟ *" : "What was done? *"}</label>
+              <textarea name="done_text" rows="2" required placeholder="${isAr ? "مثال: قدمت ورق التجديد في السجل التجاري واستلمت إيصال" : "e.g. Submitted the renewal papers"}" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"></textarea>
+            </div>
+            <div class="sm:col-span-2">
+              <label class="block text-xs font-bold text-slate-600 mb-1">${isAr ? "الخطوة الجاية" : "Next step"}</label>
+              <input name="next_step" placeholder="${isAr ? "مثال: استلام السجل بعد التجديد" : "e.g. Collect the certificate"}" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-600 mb-1">${isAr ? "ميعاد الخطوة الجاية" : "Next step date"}</label>
+              <input name="next_date" type="date" value="${(() => { const d = new Date(); d.setDate(d.getDate() + 1); return localDateStr(d); })()}" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-600 mb-1">${isAr ? "المرحلة بعد المتابعة" : "Stage after update"}</label>
+              <select name="stage_after" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm bg-white">
+                ${TASK_STAGES.map(st => `<option value="${st}" ${task.stage === st ? "selected" : ""}>${stageLabel(st)}</option>`).join("")}
+              </select>
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-600 mb-1">${isAr ? "تاريخ المتابعة" : "Update date"}</label>
+              <input name="update_date" type="date" value="${localDateStr()}" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
+            </div>
+            <div class="flex items-end justify-end gap-2">
+              <button type="button" class="close-modal-btn px-4 py-2 rounded-xl border border-slate-300 text-xs font-bold">${isAr ? "إغلاق" : "Close"}</button>
+              <button type="submit" class="px-5 py-2 rounded-xl bg-emerald-700 text-white text-xs font-bold">${isAr ? "حفظ المتابعة" : "Save update"}</button>
+            </div>
+          </form>` : `<p class="text-xs text-slate-500">${isAr ? "المتابعة يسجلها الموظف المسؤول عن المهمة." : "Only the assignee can add updates."}</p>`}
+          <div>
+            <h4 class="text-xs font-extrabold text-slate-700 mb-2">${isAr ? `سجل المتابعة (${ups.length})` : `History (${ups.length})`}</h4>
+            ${ups.length === 0 ? `<p class="text-xs text-slate-400">${isAr ? "لسه مفيش متابعات." : "No updates yet."}</p>` : `
+            <ol class="relative border-s-2 border-emerald-200 ms-2 space-y-3">
+              ${ups.map(u => `
+                <li class="ms-4">
+                  <span class="absolute -start-[7px] w-3 h-3 rounded-full bg-emerald-500 mt-1.5"></span>
+                  <div class="text-[11px] text-slate-500">${u.update_date} · <b>${getUserName(u.employee_id)}</b>${u.stage_after ? ` · ${stageLabel(u.stage_after)}` : ""}
+                    ${isFullAccess() ? `<button type="button" data-update-id="${u.id}" class="delete-update-btn text-red-600 font-bold ms-2">${isAr ? "حذف" : "Delete"}</button>` : ""}</div>
+                  <div class="text-sm text-slate-900">${escapeHtml(u.done_text)}</div>
+                  ${u.next_step ? `<div class="text-xs text-slate-600 mt-0.5">↩ ${escapeHtml(u.next_step)} ${nextDateBadge(u.next_date)}</div>` : ""}
+                </li>`).join("")}
+            </ol>`}
+          </div>
+        </div>`;
+    }
+    function renderFollowup() {
+      const isAr = state.lang === "ar";
+      const full = isFullAccess();
+      const today = localDateStr();
+      let tasks = state.tasks.filter(t => t.stage !== "Completed");
+      if (!full) tasks = tasks.filter(t => String(t.assigned_to) === String(state.currentUser?.id));
+      else if (state.followEmployeeFilter !== "ALL") tasks = tasks.filter(t => String(t.assigned_to) === String(state.followEmployeeFilter));
+      const cards = tasks.map(t => {
+        const last = updatesForTask(t.id)[0];
+        const stale = last ? daysBetween(last.update_date, today) : (t.created_at ? daysBetween(String(t.created_at).slice(0, 10), today) : 0);
+        const nd = last?.next_date || "";
+        const due = nd ? daysBetween(today, nd) : null;
+        return { t, last, stale, nd, due };
+      });
+      const W = state.followWhenFilter;
+      const shown = cards.filter(c =>
+        W === "ALL" ? true :
+        W === "today" ? c.due !== null && c.due <= 0 :
+        W === "tomorrow" ? c.due === 1 :
+        W === "none" ? !c.last || c.stale >= 3 : true
+      ).sort((a, b) => (a.due ?? 999) - (b.due ?? 999));
+      const count = fn => cards.filter(fn).length;
+      const chip = (val, label, n) => `<button type="button" data-when="${val}" class="follow-when-btn text-xs font-bold px-3 py-1.5 rounded-full border ${W === val ? "bg-slate-900 text-white border-slate-900" : "bg-white text-slate-700 border-slate-300"}">${label} <span class="opacity-70">${n}</span></button>`;
+      return `
+        <div class="space-y-4">
+          <div class="bg-white rounded-xl border border-slate-200 p-3.5 flex flex-wrap items-center justify-between gap-3 no-print">
+            <div class="flex flex-wrap gap-2">
+              ${chip("ALL", isAr ? "الكل" : "All", cards.length)}
+              ${chip("today", isAr ? "مطلوب النهارده أو متأخر" : "Due today / overdue", count(c => c.due !== null && c.due <= 0))}
+              ${chip("tomorrow", isAr ? "بكرة" : "Tomorrow", count(c => c.due === 1))}
+              ${chip("none", isAr ? "من غير متابعة 3 أيام" : "No update 3+ days", count(c => !c.last || c.stale >= 3))}
+            </div>
+            <div class="flex items-center gap-2">
+              ${full ? `<select id="followEmployeeSelect" class="rounded-xl border border-slate-300 px-3 py-1.5 text-xs font-bold bg-white">
+                <option value="ALL">${t("All Employees")}</option>
+                ${state.users.map(u => `<option value="${u.id}" ${String(state.followEmployeeFilter) === String(u.id) ? "selected" : ""}>${escapeHtml(u.full_name)}</option>`).join("")}
+              </select>` : ""}
+              <button type="button" onclick="window.print()" class="px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-slate-800 text-xs font-bold">${t("Print / Save PDF")}</button>
+            </div>
+          </div>
+          ${shown.length === 0 ? `<div class="bg-white rounded-xl border border-slate-200 p-10 text-center text-sm text-slate-500">${isAr ? "مفيش مهام في الفلتر ده." : "No tasks match."}</div>` : `
+          <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+            ${shown.map(({ t: tk, last, stale, due }) => `
+              <div class="bg-white rounded-xl border ${due !== null && due < 0 ? "border-red-300" : due === 0 ? "border-amber-300" : "border-slate-200"} p-4 flex flex-col gap-2.5">
+                <div class="flex items-start justify-between gap-2">
+                  <div>
+                    <p class="text-[11px] font-bold text-slate-500">${getClientLabel(tk.client_id)}</p>
+                    <p class="text-sm font-extrabold text-slate-900 leading-snug">${escapeHtml(tk.title)}</p>
+                  </div>
+                  <span class="text-[11px] font-bold px-2 py-0.5 rounded-full border whitespace-nowrap ${stageBadgeClass(tk.stage)}">${stageLabel(tk.stage)}</span>
+                </div>
+                <div class="flex items-center gap-2 text-xs text-slate-700">
+                  <span class="w-6 h-6 rounded-full bg-slate-900 text-white flex items-center justify-center text-[11px] font-bold">${escapeHtml((getUserName(tk.assigned_to) || "?").trim().charAt(0))}</span>
+                  <b>${escapeHtml(getUserName(tk.assigned_to))}</b>
+                  ${tk.due_date ? `<span class="text-slate-400">· ${isAr ? "التسليم" : "Due"} ${tk.due_date}</span>` : ""}
+                </div>
+                <div class="rounded-lg bg-slate-50 border border-slate-100 p-2.5 text-xs">
+                  ${last ? `
+                    <p class="text-slate-500 text-[11px]">${isAr ? "آخر متابعة" : "Last update"} · ${last.update_date}${stale > 0 ? ` (${isAr ? `من ${stale} يوم` : `${stale}d ago`})` : ""}</p>
+                    <p class="text-slate-900 font-semibold mt-0.5">${escapeHtml(last.done_text)}</p>
+                  ` : `<p class="text-amber-700 font-bold">${isAr ? "لسه مفيش أي متابعة على المهمة دي" : "No updates yet"}</p>`}
+                </div>
+                ${last?.next_step ? `<div class="text-xs"><span class="text-slate-500">${isAr ? "الخطوة الجاية:" : "Next:"}</span> <b class="text-slate-900">${escapeHtml(last.next_step)}</b><div class="mt-1">${nextDateBadge(last.next_date)}</div></div>` : ""}
+                <div class="flex items-center justify-between pt-1 mt-auto">
+                  <span class="text-[11px] text-slate-400">${updatesForTask(tk.id).length} ${isAr ? "متابعة" : "updates"}</span>
+                  <button type="button" data-task-id="${tk.id}" class="follow-task-btn text-xs font-bold px-3 py-1.5 rounded-lg ${canFollowTask(tk) ? "bg-emerald-700 text-white" : "border border-slate-300 text-slate-700"}">${canFollowTask(tk) ? (isAr ? "+ متابعة" : "+ Update") : (isAr ? "عرض السجل" : "History")}</button>
+                </div>
+              </div>`).join("")}
+          </div>`}
+        </div>`;
+    }
+
     // ---------- Invoices ----------
     function blankInvoice(clientId) {
       return {
@@ -3753,7 +3969,7 @@
       clients: ["العملاء", "Clients"], client_documents: ["المستندات", "Documents"], tasks: ["المهام", "Tasks"],
       client_expenses: ["المصروفات", "Expenses"], client_statement_items: ["بنود الكشف", "Statement items"],
       employee_custody: ["العهد", "Custody"], client_payments: ["الدفعات", "Payments"], profiles: ["المستخدمين", "Users"],
-      invoices: ["الفواتير", "Invoices"]
+      invoices: ["الفواتير", "Invoices"], task_updates: ["كروت المتابعة", "Follow-ups"]
     };
     async function loadAuditLog() {
       let query = db.from("audit_log").select("*").order("at", { ascending: false }).limit(300);
@@ -3947,6 +4163,7 @@
       else if (state.activeTab === "users") bodyHtml = renderUsers();
       else if (state.activeTab === "reports") bodyHtml = renderReports();
       else if (state.activeTab === "invoices") bodyHtml = renderInvoices();
+      else if (state.activeTab === "followup") bodyHtml = renderFollowup();
       else if (state.activeTab === "audit") bodyHtml = renderAudit();
 
       root.innerHTML = `
@@ -3979,7 +4196,7 @@
       }
     }
 
-    const VALID_TABS = ["dashboard", "archive", "tasks", "expenses", "employee_statement", "statement", "users", "reports", "invoices", "audit"];
+    const VALID_TABS = ["dashboard", "archive", "tasks", "expenses", "employee_statement", "statement", "users", "reports", "invoices", "audit", "followup"];
     function tabFromHash() {
       const h = (location.hash || "").replace("#", "");
       return VALID_TABS.includes(h) ? h : null;
@@ -4064,6 +4281,14 @@
           setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
         });
       }
+
+      document.querySelectorAll(".follow-task-btn").forEach(btn => btn.addEventListener("click", () => { state.followTaskId = btn.dataset.taskId; openModal("task_follow"); }));
+      document.querySelectorAll(".delete-update-btn").forEach(btn => btn.addEventListener("click", () => handleDeleteTaskUpdate(btn.dataset.updateId)));
+      document.querySelectorAll(".follow-when-btn").forEach(btn => btn.addEventListener("click", () => { state.followWhenFilter = btn.dataset.when; render(); }));
+      const followEmployeeSelect = document.getElementById("followEmployeeSelect");
+      if (followEmployeeSelect) followEmployeeSelect.addEventListener("change", () => { state.followEmployeeFilter = followEmployeeSelect.value; render(); });
+      const taskUpdateForm = document.getElementById("taskUpdateForm");
+      if (taskUpdateForm) taskUpdateForm.addEventListener("submit", handleSaveTaskUpdate);
 
       document.querySelectorAll(".print-receipt-btn").forEach(btn => btn.addEventListener("click", () => printReceipt(btn.dataset.paymentId)));
       document.querySelectorAll(".print-invoice-btn").forEach(btn => btn.addEventListener("click", () => printInvoice(btn.dataset.invoiceId)));
